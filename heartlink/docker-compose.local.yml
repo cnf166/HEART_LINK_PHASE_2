@@ -1,0 +1,39 @@
+# Local stack: app + PostgreSQL 16 with fixed resources (Kaggle benchmark settings), pinned to CPUs 0-3.
+# Default: builds the app from this checkout (run `./mvnw -DskipTests package` first).
+# HL_IMAGE: runs a prebuilt image instead, e.g. heartlink-bench:<sha> from benchmark/heartlink_local_bench.ipynb.
+name: heartlink-local
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "max_connections=200"]
+    environment:
+      POSTGRES_DB: heartlink
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "123456"
+    ports:
+      - "127.0.0.1:5433:5432"
+    cpuset: "0-3"
+    shm_size: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d heartlink"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  app:
+    build: .
+    image: ${HL_IMAGE:-heartlink-local}
+    entrypoint: ["java", "-Xms1g", "-Xmx2g", "-jar", "/app/app.jar"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/heartlink
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: "123456"
+      JWT_SECRET: heartlink-bench-secret-0123456789abcdef
+      SERVER_PORT: "8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    cpuset: "0-3"
