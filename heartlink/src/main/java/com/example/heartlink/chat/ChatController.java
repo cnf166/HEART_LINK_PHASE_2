@@ -1,6 +1,8 @@
 package com.example.heartlink.chat;
 
 import com.example.heartlink.chat.dto.*;
+import com.example.heartlink.common.ratelimit.RateLimitAction;
+import com.example.heartlink.common.ratelimit.RateLimited;
 import com.example.heartlink.common.security.CurrentUser;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -23,6 +25,7 @@ public class ChatController {
     }
 
     @PostMapping
+    @RateLimited(RateLimitAction.SEND_MESSAGE)
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Send a text message", description = "Only participants of an active match can send messages. Content: 1-2000 characters.")
     public MessageResponse send(
