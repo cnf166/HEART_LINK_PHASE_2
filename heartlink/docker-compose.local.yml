@@ -6,7 +6,7 @@ name: heartlink-local
 services:
   postgres:
     image: postgres:16-alpine
-    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "max_connections=200", "-c", "shared_preload_libraries=${HL_PG_PRELOAD:-}"]
+    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "max_connections=200"]
     environment:
       POSTGRES_DB: heartlink
       POSTGRES_USER: postgres
