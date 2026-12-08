@@ -1,5 +1,7 @@
 package com.example.heartlink.swipe;
 
+import com.example.heartlink.common.ratelimit.RateLimitAction;
+import com.example.heartlink.common.ratelimit.RateLimited;
 import com.example.heartlink.common.security.CurrentUser;
 import com.example.heartlink.swipe.dto.SwipeRequest;
 import com.example.heartlink.swipe.dto.SwipeResponse;
@@ -23,6 +25,7 @@ public class SwipeController {
     }
 
     @PostMapping
+    @RateLimited(RateLimitAction.SWIPE)
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Quẹt like/pass", description = "Mỗi hồ sơ chỉ quẹt một lần. Hai bên like tạo match ngay trong response.")
     @ApiResponses({

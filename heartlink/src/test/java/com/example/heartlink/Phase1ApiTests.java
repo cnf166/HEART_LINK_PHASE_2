@@ -33,7 +33,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.url=jdbc:postgresql://localhost:55432/heartlink_test",
         "spring.datasource.username=postgres", "spring.datasource.password=test",
         "spring.jpa.hibernate.ddl-auto=create-drop",
-        "app.jwt.secret=phase1-test-secret-at-least-32-bytes-long"
+        "app.jwt.secret=phase1-test-secret-at-least-32-bytes-long",
+        "app.rate-limit.enabled=false"
 })
 class Phase1ApiTests {
     @Autowired WebApplicationContext context;
