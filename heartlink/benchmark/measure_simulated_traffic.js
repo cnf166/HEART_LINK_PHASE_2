@@ -1,4 +1,4 @@
-// k6 load for bench.ipynb: user behavior model (sessions of swiping and chatting).
+// k6 measure_simulated_traffic scenario for bench.ipynb: user behavior model (sessions of swiping and chatting).
 // The notebook writes seed.json (settings, tokens, seeded chats) next to this file and runs k6 on it.
 // Each VU simulates every WORKERS-th active user; requests are fired at their scheduled time without
 // waiting for earlier responses (open-loop).
@@ -42,6 +42,8 @@ export const options = {
     },
     thresholds,
     summaryTrendStats: ['p(50)', 'p(95)', 'p(99)', 'max', 'count'],
+    // no per-URL tags: chat URLs contain match ids and would create one time series per match
+    systemTags: ['status', 'method', 'name', 'scenario', 'error_code'],
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -97,7 +99,7 @@ async function call(endpoint, t, method, path, uid, body, ok, wantBody) {
     let res;
     try {
         res = await http.asyncRequest(method, BASE + path, body === null ? null : JSON.stringify(body),
-            { headers, timeout: '30s', responseType: wantBody ? 'text' : 'none', tags: { endpoint } });
+            { headers, timeout: '30s', responseType: wantBody ? 'text' : 'none', tags: { endpoint, name: endpoint } });
     } finally {
         pending--;
     }
@@ -116,7 +118,7 @@ function openStream(u, until) {
     const seconds = Math.max(1, Math.round((until - Date.now()) / 1000));
     http.asyncRequest('GET', `${BASE}/api/v1/notifications/stream`, null, {
         headers: { Authorization: `Bearer ${SEED.tokens[u]}`, Accept: 'text/event-stream' },
-        timeout: `${seconds}s`, responseType: 'none', tags: { endpoint: 'stream' },
+        timeout: `${seconds}s`, responseType: 'none', tags: { endpoint: 'stream', name: 'stream' },
     }).then((res) => {
         // the stream stays open until the client timeout at the end of the run (error 1050)
         if (res.status === 200 || res.error_code === 1050) sseHeld.add(1); else sseFailed.add(1);
@@ -214,7 +216,8 @@ export default async function () {
     const r = rng(C.seed * 7 + __VU);
     for (const [t, u, kind] of events) {
         const wait = T0 + t * 1000 - Date.now();
-        if (wait > 1) await sleep(wait);
+        // always yield, even when late, so responses are processed and connections reused
+        await sleep(Math.max(0, wait));
         dispatch(states.get(u), kind, t, r);
     }
     const end = T0 + T_END * 1000 - Date.now();
