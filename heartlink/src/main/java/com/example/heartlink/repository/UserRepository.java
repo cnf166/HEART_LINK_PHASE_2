@@ -29,4 +29,15 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select u from User u where u.id = :id")
     Optional<User> findByIdForUpdate(@Param("id") Long id);
+
+    /** Users who liked {@code userId} and whom {@code userId} has not swiped, oldest like first. */
+    @Query("""
+            select s.swiper from Swipe s
+            where s.target.id = :userId
+              and s.action = com.example.heartlink.entity.SwipeAction.LIKE
+              and not exists (select m.id from Swipe m
+                              where m.swiper.id = :userId and m.target = s.swiper)
+            order by s.createdAt, s.swiper.id
+            """)
+    List<User> findLikers(@Param("userId") Long userId, Pageable pageable);
 }
