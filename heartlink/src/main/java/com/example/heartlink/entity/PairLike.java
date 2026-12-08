@@ -13,7 +13,7 @@ import java.io.Serializable;
  * Entity: pair_likes
  * <p>
  * One row per unordered user pair (user_low_id &lt; user_high_id) recording which side has liked the other.
- * Written only by the upserts in {@link com.example.heartlink.repository.PairLikeRepository}.
+ * Written only by {@link com.example.heartlink.repository.SwipeRepository#record}.
  */
 @Entity
 @Table(name = "pair_likes",
