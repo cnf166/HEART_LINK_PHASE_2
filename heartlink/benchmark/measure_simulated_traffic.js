@@ -227,5 +227,5 @@ export default async function () {
 }
 
 export function handleSummary(data) {
-    return { 'results/k6-summary.json': JSON.stringify(data, null, 1), stdout: 'k6 finished\n' };
+    return { 'k6-summary.json': JSON.stringify(data, null, 1), stdout: 'k6 finished\n' };
 }
