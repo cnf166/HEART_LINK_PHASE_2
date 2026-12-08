@@ -156,4 +156,4 @@ Lệnh thường dùng: `docker compose logs -f app` để xem log; `docker comp
 - [Đặc tả API (OpenAPI)](heartlink/openapi.yaml).
 - Thiết kế database: [v1.1](heartlink/docs/Database-v1.1.pdf), [v1.0](heartlink/docs/Database-v1.0.pdf).
 - [Tài liệu đánh giá Phase 1 v1.0](heartlink/docs/Evaluation-Phase1-v1.0.pdf).
-- [Notebook benchmark trên Kaggle](heartlink/benchmark/heartlink_kaggle_bench.ipynb).
+- [Notebook benchmark (local Docker hoặc Kaggle)](heartlink/benchmark/bench.ipynb).

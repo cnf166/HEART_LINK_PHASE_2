@@ -1,6 +1,6 @@
 # Local stack: app + PostgreSQL 16 with fixed resources (Kaggle benchmark settings), pinned to CPUs 0-3.
 # Default: builds the app from this checkout (run `./mvnw -DskipTests package` first).
-# HL_IMAGE: runs a prebuilt image instead, e.g. heartlink-bench:<sha> from benchmark/heartlink_local_bench.ipynb.
+# HL_IMAGE: runs a prebuilt image instead, e.g. heartlink-bench:<sha> from benchmark/bench.ipynb.
 name: heartlink-local
 
 services:
