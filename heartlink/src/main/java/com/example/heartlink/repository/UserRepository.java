@@ -22,4 +22,15 @@ public interface UserRepository extends JpaRepository<User, Long> {
             order by u.id
             """)
     List<User> findRecommendations(@Param("userId") Long userId, Pageable pageable);
+
+    /** Users who liked {@code userId} and whom {@code userId} has not swiped, oldest like first. */
+    @Query("""
+            select s.swiper from Swipe s
+            where s.target.id = :userId
+              and s.action = com.example.heartlink.entity.SwipeAction.LIKE
+              and not exists (select m.id from Swipe m
+                              where m.swiper.id = :userId and m.target = s.swiper)
+            order by s.createdAt, s.swiper.id
+            """)
+    List<User> findLikers(@Param("userId") Long userId, Pageable pageable);
 }

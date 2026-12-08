@@ -151,6 +151,23 @@ class Phase1ApiTests {
     }
 
     @Test
+    void recommendationsListLikersFirstOldestLikeFirst() throws Exception {
+        Long d = user("d");
+        swipes.swipe(d, new SwipeRequest(a, "like"));
+        swipes.swipe(c, new SwipeRequest(a, "like"));
+        swipes.swipe(b, new SwipeRequest(a, "pass"));
+        mvc.perform(get("/api/v1/recommendations").header("Authorization", auth(a)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(3))
+                .andExpect(jsonPath("$.items[0].id").value(d.intValue()))
+                .andExpect(jsonPath("$.items[1].id").value(c.intValue()))
+                .andExpect(jsonPath("$.items[2].id").value(b.intValue()));
+        swipes.swipe(a, new SwipeRequest(d, "pass"));
+        mvc.perform(get("/api/v1/recommendations?limit=1").header("Authorization", auth(a)))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(c.intValue()));
+    }
+
+    @Test
     void recommendationsEnforceDefaultAndLimit() throws Exception {
         for (int i = 0; i < 55; i++) user("extra" + i);
         mvc.perform(get("/api/v1/recommendations").header("Authorization", auth(a)))
