@@ -121,16 +121,21 @@ Measured on the Phase 1 benchmark environment (Kaggle, 4 vCPU / 32 GB, app + dat
 
 ### 6.3 Rate limiting
 
-No real per-member request rates exist. The limits are a Phase 2 design output, not an input.
+No approved production per-member request-rate dataset is present in the repository as of this analysis. The Kaggle benchmark notebook generates synthetic users and controlled workloads; it is suitable for repeatable system-performance experiments, not evidence of legitimate-member behavior.
 
 | ID | Requirement |
 |---|---|
-| NFR-R1 | Wrongly rejected legitimate requests ≤ 0.1%, measured against the modeled normal-member traffic. |
-| NFR-R2 | The design document defines a normal-member behavior model per action (sustained rate and burst for swipe and message) and sets each limit at least 3× that model's peak. The model and its rationale are written down so the team can review them. |
-| NFR-R4 | The benchmark includes both modeled normal traffic and an abusive burst; abusive traffic above the limit is rejected while normal traffic is not. |
-| NFR-R3 | The limiter must not itself slow down the database (no per-request database counter writes on the hot path). |
+| NFR-R1 | Evaluate false-positive rejection only against an explicitly documented modeled-normal profile. Report it as a model-relative result, never as a production-user rate. |
+| NFR-R2 | Define separate modeled-normal behavior profiles for swipe and message operations (sustained rate, burst size, and burst duration), with assumptions and rationale. Candidate limits are design hypotheses for team/product-owner review, not production quotas. |
+| NFR-R3 | The limiter must not add database writes to the request hot path. |
+| NFR-R4 | Benchmark modeled-normal traffic and clearly labeled abusive bursts. Report acceptance/rejection and latency separately for each profile. |
+| NFR-R5 | Do not claim that the modeled profiles represent actual members until approved privacy-safe production aggregates are supplied and reviewed. |
 
-### 6.4 Measurement rules
+**Endpoint scope:** swipe requests use `POST /api/v1/swipes`; chat message sends use `POST /api/v1/matches/{matchId}/messages`. Account-level and IP-level conclusions must remain separate: shared IP addresses can represent multiple members.
+
+**Evidence boundary:** the benchmark notebook seeds synthetic accounts and runs controlled load profiles. Its RPS, concurrency, latency, and error outputs describe the test workload and system response only. They cannot establish real-member p99 rates or burst distributions. Do not use Kaggle benchmark rates, generated data, or arbitrary assumptions as production traffic evidence.
+
+## 6.4 Measurement rules
 
 - Each result is the median of 3 independent runs, reported with range.
 - A metric within 5% of its target, or whose range crosses the target, is re-run.
