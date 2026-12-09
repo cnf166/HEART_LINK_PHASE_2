@@ -20,7 +20,7 @@ public class RecommendationController {
     }
 
     @GetMapping
-    @Operation(summary = "Danh sách hồ sơ chưa quẹt", description = "Loại chính mình và hồ sơ đã like/pass. Sắp xếp theo ID.")
+    @Operation(summary = "Danh sách hồ sơ chưa quẹt", description = "Loại chính mình và hồ sơ đã like/pass. Người đã thích mình đứng trước (lượt thích cũ nhất trước), sau đó sắp xếp theo ID.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Danh sách hồ sơ"),
             @ApiResponse(responseCode = "400", description = "limit không hợp lệ"),

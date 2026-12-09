@@ -29,3 +29,7 @@ Thumbs.db
 
 *.log
 logs/
+
+# local benchmark
+benchmark/results/
+benchmark/.venv/

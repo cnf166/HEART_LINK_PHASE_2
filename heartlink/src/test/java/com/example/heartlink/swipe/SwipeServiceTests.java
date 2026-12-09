@@ -2,15 +2,12 @@ package com.example.heartlink.swipe;
 
 import com.example.heartlink.common.error.ApiException;
 import com.example.heartlink.entity.Match;
-import com.example.heartlink.entity.Swipe;
-import com.example.heartlink.entity.SwipeAction;
 import com.example.heartlink.entity.User;
 import com.example.heartlink.match.MatchService;
 import com.example.heartlink.repository.SwipeRepository;
 import com.example.heartlink.repository.UserRepository;
 import com.example.heartlink.swipe.dto.SwipeRequest;
 import org.junit.jupiter.api.Test;
-import java.util.Optional;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -21,12 +18,14 @@ class SwipeServiceTests {
     final MatchService matches = mock(MatchService.class);
     final SwipeService service = new SwipeService(users, swipes, matches);
 
-    void givenUsers() {
-        when(users.findByIdForUpdate(1L)).thenReturn(Optional.of(User.builder().id(1L).build()));
-        when(users.findByIdForUpdate(2L)).thenReturn(Optional.of(User.builder().id(2L).build()));
-        when(swipes.saveAndFlush(any())).thenAnswer(i -> {
-            Swipe s = i.getArgument(0); s.setId(10L); return s;
-        });
+    record Outcome(boolean getSwiperExists, boolean getTargetExists, Long getSwipeId, boolean getMutual)
+            implements SwipeRepository.Outcome {}
+
+    void givenOutcome(long swiper, long target, String action, Outcome outcome) {
+        when(swipes.record(swiper, target, action)).thenReturn(outcome);
+        for (long id : new long[] {swiper, target}) {
+            when(users.getReferenceById(id)).thenReturn(User.builder().id(id).build());
+        }
     }
 
     @Test
@@ -40,51 +39,42 @@ class SwipeServiceTests {
 
     @Test
     void missingTargetAndDeletedCallerHaveDifferentErrors() {
-        when(users.findByIdForUpdate(1L)).thenReturn(Optional.empty());
+        givenOutcome(2L, 1L, "LIKE", new Outcome(true, false, null, false));
         assertThatThrownBy(() -> service.swipe(2L, new SwipeRequest(1L, "like")))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getStatus().value()).isEqualTo(404));
+        givenOutcome(1L, 2L, "LIKE", new Outcome(false, true, null, false));
         assertThatThrownBy(() -> service.swipe(1L, new SwipeRequest(2L, "like")))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getStatus().value()).isEqualTo(401));
-        verifyNoInteractions(swipes, matches);
-    }
-
-    @Test
-    void duplicateSwipeDoesNotOverwriteExistingAction() {
-        givenUsers();
-        when(swipes.existsBySwiperIdAndTargetId(1L, 2L)).thenReturn(true);
-        assertThatThrownBy(() -> service.swipe(1L, new SwipeRequest(2L, "pass")))
-                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getStatus().value()).isEqualTo(409));
-        verify(swipes, never()).saveAndFlush(any());
         verifyNoInteractions(matches);
     }
 
     @Test
-    void passSkipsReverseLikeLookup() {
-        givenUsers();
+    void duplicateSwipeIsConflict() {
+        givenOutcome(1L, 2L, "PASS", new Outcome(true, true, null, false));
+        assertThatThrownBy(() -> service.swipe(1L, new SwipeRequest(2L, "pass")))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getCode()).isEqualTo("ALREADY_SWIPED"));
+        verifyNoInteractions(matches);
+    }
+
+    @Test
+    void passAndOneSidedLikeDoNotMatch() {
+        givenOutcome(1L, 2L, "PASS", new Outcome(true, true, 10L, false));
         var result = service.swipe(1L, new SwipeRequest(2L, "pass"));
+        assertThat(result.swipeId()).isEqualTo(10L);
         assertThat(result.matched()).isFalse();
         assertThat(result.match()).isNull();
-        verify(swipes, never()).existsBySwiperIdAndTargetIdAndAction(any(), any(), any());
+        givenOutcome(1L, 3L, "LIKE", new Outcome(true, true, 11L, false));
+        assertThat(service.swipe(1L, new SwipeRequest(3L, "like")).matched()).isFalse();
         verifyNoInteractions(matches);
     }
 
     @Test
-    void reverseLikeCreatesSortedPairAndLocksInAscendingOrder() {
-        givenUsers();
-        when(swipes.existsBySwiperIdAndTargetIdAndAction(1L, 2L, SwipeAction.LIKE)).thenReturn(true);
-        when(matches.createForMutualLike(any(), any())).thenAnswer(i -> {
-            User first = i.getArgument(0);
-            User second = i.getArgument(1);
-            assertThat(first.getId()).isEqualTo(1L);
-            assertThat(second.getId()).isEqualTo(2L);
-            return Match.builder().id(20L).userA(first).userB(second).build();
-        });
+    void mutualLikeCreatesMatch() {
+        givenOutcome(2L, 1L, "LIKE", new Outcome(true, true, 10L, true));
+        when(matches.createForMutualLike(any(), any())).thenAnswer(i ->
+                Match.builder().id(20L).userA(i.getArgument(0)).userB(i.getArgument(1)).build());
         var result = service.swipe(2L, new SwipeRequest(1L, "like"));
         assertThat(result.match().id()).isEqualTo(20L);
         assertThat(result.match().withUserId()).isEqualTo(1L);
-        var order = inOrder(users, swipes);
-        order.verify(users).findByIdForUpdate(1L);
-        order.verify(users).findByIdForUpdate(2L);
-        order.verify(swipes).existsBySwiperIdAndTargetId(2L, 1L);
     }
 }

@@ -14,7 +14,9 @@ import java.time.Instant;
 @Table(name = "swipes",
         uniqueConstraints = {
                 @UniqueConstraint(name = "uq_swipe_pair", columnNames = {"swiper_id", "target_id"})
-        })
+        },
+        // incoming swipes of a user, oldest first (recommendations: users who liked me)
+        indexes = @Index(name = "ix_swipes_target", columnList = "target_id, created_at"))
 @Getter
 @Setter
 @NoArgsConstructor
