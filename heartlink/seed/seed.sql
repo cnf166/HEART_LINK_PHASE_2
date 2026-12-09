@@ -46,6 +46,15 @@ INSERT INTO swipes (swiper_id, target_id, action, created_at) VALUES
     (8, 1, 'PASS', NOW()),
     (8, 3, 'LIKE', NOW());
 
+-- ===== Pair likes (derived from LIKE swipes) =====
+-- SwipeService detects mutual likes from this table, so it must reflect the seeded LIKEs.
+INSERT INTO pair_likes (user_low_id, user_high_id, low_likes, high_likes)
+SELECT LEAST(swiper_id, target_id), GREATEST(swiper_id, target_id),
+       bool_or(swiper_id < target_id), bool_or(swiper_id > target_id)
+FROM swipes
+WHERE action = 'LIKE'
+GROUP BY 1, 2;
+
 -- ===== Matches (cặp đã like nhau) =====
 -- Ràng buộc: user_a_id < user_b_id, UNIQUE (user_a_id, user_b_id)
 -- Derive matches from mutual likes so demo data obeys R3.

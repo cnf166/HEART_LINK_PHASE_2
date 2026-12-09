@@ -2,9 +2,7 @@ package com.example.heartlink.swipe;
 
 import com.example.heartlink.common.error.ApiException;
 import com.example.heartlink.entity.Match;
-import com.example.heartlink.entity.Swipe;
 import com.example.heartlink.entity.SwipeAction;
-import com.example.heartlink.entity.User;
 import com.example.heartlink.match.MatchService;
 import com.example.heartlink.repository.SwipeRepository;
 import com.example.heartlink.repository.UserRepository;
@@ -38,31 +36,23 @@ public class SwipeService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "SELF_SWIPE", "Cannot swipe yourself");
         }
 
-        // Serialize swipes involving either user. Ascending order avoids lock-order deadlocks.
-        // READ_COMMITTED lets the reverse-like query see the transaction that just released the lock.
-        User first = lockUser(Math.min(userId, targetId), userId);
-        User second = lockUser(Math.max(userId, targetId), userId);
-        User swiper = first.getId().equals(userId) ? first : second;
-        User target = first.getId().equals(targetId) ? first : second;
-
-        if (swipes.existsBySwiperIdAndTargetId(userId, targetId)) {
+        SwipeAction action = "like".equals(request.action()) ? SwipeAction.LIKE : SwipeAction.PASS;
+        var outcome = swipes.record(userId, targetId, action.name());
+        if (!outcome.getSwiperExists()) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "USER_NOT_FOUND", "User does not exist");
+        }
+        if (!outcome.getTargetExists()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "TARGET_NOT_FOUND", "Target user does not exist");
+        }
+        if (outcome.getSwipeId() == null) {
             throw new ApiException(HttpStatus.CONFLICT, "ALREADY_SWIPED", "You have already swiped this user");
         }
-        SwipeAction action = "like".equals(request.action()) ? SwipeAction.LIKE : SwipeAction.PASS;
-        Swipe swipe = swipes.saveAndFlush(Swipe.builder().swiper(swiper).target(target).action(action).build());
 
         SwipeResponse.MatchInfo matchInfo = null;
-        if (action == SwipeAction.LIKE
-                && swipes.existsBySwiperIdAndTargetIdAndAction(targetId, userId, SwipeAction.LIKE)) {
-            Match match = matches.createForMutualLike(first, second);
+        if (outcome.getMutual()) {
+            Match match = matches.createForMutualLike(users.getReferenceById(userId), users.getReferenceById(targetId));
             matchInfo = new SwipeResponse.MatchInfo(match.getId(), targetId);
         }
-        return new SwipeResponse(swipe.getId(), matchInfo != null, matchInfo);
-    }
-
-    private User lockUser(Long id, Long currentUserId) {
-        return users.findByIdForUpdate(id).orElseThrow(() -> id.equals(currentUserId)
-                ? new ApiException(HttpStatus.UNAUTHORIZED, "USER_NOT_FOUND", "User does not exist")
-                : new ApiException(HttpStatus.NOT_FOUND, "TARGET_NOT_FOUND", "Target user does not exist"));
+        return new SwipeResponse(outcome.getSwipeId(), matchInfo != null, matchInfo);
     }
 }

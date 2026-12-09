@@ -81,6 +81,7 @@ class RateLimitApiTests {
         jdbc.update("delete from notifications");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
+        jdbc.update("delete from pair_likes");
         jdbc.update("delete from swipes");
         jdbc.update("delete from users");
     }

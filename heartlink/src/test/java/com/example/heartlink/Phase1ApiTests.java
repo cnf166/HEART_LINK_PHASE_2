@@ -55,6 +55,7 @@ class Phase1ApiTests {
         jdbc.update("delete from notifications");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
+        jdbc.update("delete from pair_likes");
         jdbc.update("delete from swipes");
         jdbc.update("delete from users");
         a = user("a");
@@ -151,6 +152,23 @@ class Phase1ApiTests {
     }
 
     @Test
+    void recommendationsListLikersFirstOldestLikeFirst() throws Exception {
+        Long d = user("d");
+        swipes.swipe(d, new SwipeRequest(a, "like"));
+        swipes.swipe(c, new SwipeRequest(a, "like"));
+        swipes.swipe(b, new SwipeRequest(a, "pass"));
+        mvc.perform(get("/api/v1/recommendations").header("Authorization", auth(a)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(3))
+                .andExpect(jsonPath("$.items[0].id").value(d.intValue()))
+                .andExpect(jsonPath("$.items[1].id").value(c.intValue()))
+                .andExpect(jsonPath("$.items[2].id").value(b.intValue()));
+        swipes.swipe(a, new SwipeRequest(d, "pass"));
+        mvc.perform(get("/api/v1/recommendations?limit=1").header("Authorization", auth(a)))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(c.intValue()));
+    }
+
+    @Test
     void recommendationsEnforceDefaultAndLimit() throws Exception {
         for (int i = 0; i < 55; i++) user("extra" + i);
         mvc.perform(get("/api/v1/recommendations").header("Authorization", auth(a)))
@@ -237,6 +255,25 @@ class Phase1ApiTests {
         assertThat(count("swipes")).isEqualTo(2);
         assertThat(count("matches")).isEqualTo(1);
         assertThat(count("notifications")).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select low_likes and high_likes from pair_likes", Boolean.class)).isTrue();
+    }
+
+    @Test
+    void manyConcurrentReciprocalLikesNeverLoseOrDuplicateMatches() throws Exception {
+        var others = java.util.stream.IntStream.range(0, 20).mapToObj(i -> user("p" + i)).toList();
+        var gate = new CyclicBarrier(others.size() * 2);
+        try (var pool = Executors.newFixedThreadPool(others.size() * 2)) {
+            var results = new java.util.ArrayList<java.util.concurrent.Future<SwipeResponse>>();
+            for (Long other : others) {
+                results.add(pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(a, new SwipeRequest(other, "like")); }));
+                results.add(pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(other, new SwipeRequest(a, "like")); }));
+            }
+            long matched = 0;
+            for (var r : results) matched += r.get(30, TimeUnit.SECONDS).matched() ? 1 : 0;
+            assertThat(matched).isEqualTo(others.size());
+        }
+        assertThat(count("matches")).isEqualTo(others.size());
+        assertThat(count("notifications")).isEqualTo(2L * others.size());
     }
 
     @Test
@@ -266,6 +303,7 @@ class Phase1ApiTests {
             assertThat(count("swipes")).isEqualTo(1);
             assertThat(count("matches")).isZero();
             assertThat(count("notifications")).isZero();
+            assertThat(jdbc.queryForObject("select count(*) from pair_likes where low_likes and high_likes", Long.class)).isZero();
         } finally {
             jdbc.execute("alter table matches drop constraint test_reject_match");
         }
@@ -281,6 +319,7 @@ class Phase1ApiTests {
             assertThat(count("swipes")).isEqualTo(1);
             assertThat(count("matches")).isZero();
             assertThat(count("notifications")).isZero();
+            assertThat(jdbc.queryForObject("select count(*) from pair_likes where low_likes and high_likes", Long.class)).isZero();
         } finally {
             jdbc.execute("alter table notifications drop constraint test_reject_notification");
         }
