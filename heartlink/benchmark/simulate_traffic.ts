@@ -16,6 +16,7 @@ interface Cfg {
     poll_s: number; send_s: number; matches_s: number; notif_s: number; session_s: number;
     refresh_s: number; unmatch_s: number; profile_s: number;
     targets: 'recommendations' | 'hot'; hot_share: number; hot_n: number; hot_zipf: number;
+    max_inflight: number;   // per VU
 }
 
 interface Seed {
@@ -52,9 +53,10 @@ const lat = new Trend('lat', true);
 const lag = new Trend('lag', true);
 const sseHeld = new Counter('sse_held');
 const sseFailed = new Counter('sse_failed');
+const dropped = new Counter('dropped');
 
 // Thresholds that always pass make k6 report sub-metrics in the summary: per endpoint, and swipes per target kind.
-const thresholds: Record<string, string[]> = { lag: ['max>=0'] };
+const thresholds: Record<string, string[]> = { lag: ['max>=0'], dropped: ['count>=0'] };
 const selectors = ENDPOINTS.map((e) => `endpoint:${e}`).concat(['endpoint:swipe,target:hot', 'endpoint:swipe,target:cold']);
 for (const s of selectors) {
     thresholds[`offered{${s}}`] = ['count>=0'];
@@ -118,6 +120,7 @@ function buildSchedule(u: number, ev: Event[]) {
 }
 
 let pending = 0;
+const DROPPED = { status: 0 } as any;   // stands in for the response of a request that was not sent
 
 async function call(endpoint: string, t: number, method: string, path: string, uid: number | null, body: object | null,
                     ok: number[], wantBody = false, extraTags: Record<string, string> = {}) {
@@ -126,6 +129,14 @@ async function call(endpoint: string, t: number, method: string, path: string, u
     if (measured) {
         offered.add(1, tags);
         lag.add(Date.now() - (T0 + t * 1000));
+    }
+    if (pending >= C.max_inflight) {
+        // an overloaded server must not make the client pile up connections; the request counts as a failed one
+        if (measured) {
+            dropped.add(1, tags);
+            errors.add(true, tags);
+        }
+        return DROPPED;
     }
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (uid !== null) headers.Authorization = `Bearer ${SEED.tokens[uid]}`;

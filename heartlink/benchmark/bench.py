@@ -6,6 +6,8 @@
 # - Swipe targets: `HL_TARGETS=recommendations` (default) or `hot`: `HL_HOT_SHARE` (default 0.2) of swipes go to the
 #   `HL_HOT_N` (default 20) hot profiles, Zipf `HL_HOT_ZIPF` (default 1.2). Hot profiles are the highest user ids: outside
 #   every seeded history and recommendation page, so the seed is the same for both modes; they do not swipe back.
+# - `HL_MAX_INFLIGHT` (default 1000): requests k6 keeps open at once (split evenly over its VUs); further requests are
+#   dropped and count as errors, so an overloaded server gives a saturated run instead of a collapsed load generator.
 # - Local: `python bench.py` (Docker). Kaggle: bench.ipynb clones `HL_BRANCH` and runs this file; commits must be pushed.
 # - Results: one zip per run, `results/<time>-<ref>-<label>.zip`, and one report per execution, `results/report-<time>-<label>.md`,
 #   rewritten after every run.
@@ -38,6 +40,7 @@ CFG = dict(
     HISTORY_MAX=20000,   # past swipes per active user: log-uniform in 0..HISTORY_MAX
     TARGETS=os.environ.get("HL_TARGETS", "recommendations"), HOT_SHARE=float(os.environ.get("HL_HOT_SHARE", "0.2")),
     HOT_N=int(os.environ.get("HL_HOT_N", "20")), HOT_ZIPF=float(os.environ.get("HL_HOT_ZIPF", "1.2")),
+    MAX_INFLIGHT=int(os.environ.get("HL_MAX_INFLIGHT", "1000")),   # requests k6 keeps open at once; more are dropped
 )
 assert CFG["TARGETS"] in ("recommendations", "hot"), "HL_TARGETS must be recommendations or hot"
 if QUICK:
@@ -390,7 +393,7 @@ def run_k6(work, seeded, app_pid, pg_pid):
                  recs_limit=CFG["RECS_LIMIT"], poll_s=CFG["POLL_S"], send_s=CFG["SEND_S"], matches_s=CFG["MATCHES_S"],
                  notif_s=CFG["NOTIF_S"], session_s=CFG["SESSION_S"], refresh_s=CFG["REFRESH_S"], unmatch_s=CFG["UNMATCH_S"],
                  profile_s=CFG["PROFILE_S"], targets=CFG["TARGETS"], hot_share=CFG["HOT_SHARE"], hot_n=CFG["HOT_N"],
-                 hot_zipf=CFG["HOT_ZIPF"]),
+                 hot_zipf=CFG["HOT_ZIPF"], max_inflight=math.ceil(CFG["MAX_INFLIGHT"] / min(CFG["K6_WORKERS"], USERS))),
         tokens={u: token(u) for u in range(1, USERS + 1)},
         refresh=seeded["refresh"], chats=seeded["chats"], hist_before=seeded["hist_before"],
     )
@@ -413,7 +416,8 @@ def run_k6(work, seeded, app_pid, pg_pid):
     return mon, t0, deadlocks0
 
 # ## 6. Results
-# A run is invalid if schedule lag p95 > 100 ms, achieved < 95% of offered, or streams held < users.
+# A run is invalid if schedule lag p95 > 100 ms or streams held < users: the load generator, not the app, limited the run.
+# A run is saturated if achieved < 95% of offered: the app could not serve the offered load. Saturated runs are kept.
 
 ENDPOINTS = {"swipe": "POST /swipes", "chat_poll": "GET /messages (poll)", "recommendations": "GET /recommendations",
              "chat_send": "POST /messages", "chat_history": "GET /messages (history)", "matches": "GET /matches",
@@ -454,7 +458,7 @@ def results(work, mon, t0):
                                    client_cores_mean=S.client_cores.mean(), client_cores_max=S.client_cores.max(),
                                    conns_in_use_mean=S.conns_in_use.mean(), conns_in_use_max=S.conns_in_use.max(),
                                    pool_full_s=int((S.conns_in_use >= POOL_SIZE).sum()), lock_waits_max=S.lock_waits.max(),
-                                   sse_held=count("sse_held"), sse_failed=count("sse_failed"),
+                                   sse_held=count("sse_held"), sse_failed=count("sse_failed"), dropped=count("dropped"),
                                    schedule_lag_p95_ms=K6.get("lag", {}).get("values", {}).get("p(95)", float("nan")))])
     print(summary.round(2).to_string(index=False))
     print(resources.round(2).T.to_string(header=False))
@@ -462,13 +466,15 @@ def results(work, mon, t0):
     problems = []
     if not resources.schedule_lag_p95_ms[0] <= 100:
         problems.append(f"schedule lag p95 {resources.schedule_lag_p95_ms[0]:.0f} ms > 100 ms (k6 could not keep up)")
-    if not tot.achieved_rps >= 0.95 * tot.offered_rps:
-        problems.append(f"achieved {tot.achieved_rps:.1f} < 95% of offered {tot.offered_rps:.1f} req/s")
     if resources.sse_held[0] < USERS:
         problems.append(f"notification streams held {resources.sse_held[0]:.0f} of {USERS}")
     resources["invalid"] = "; ".join(problems)
+    resources["saturated"] = (f"achieved {tot.achieved_rps:.1f} < 95% of offered {tot.offered_rps:.1f} req/s"
+                              if not tot.achieved_rps >= 0.95 * tot.offered_rps else "")
     if problems:
         print("\n!!! INVALID RUN:", "; ".join(problems))
+    if resources.saturated[0]:
+        print("\n!!! SATURATED:", resources.saturated[0])
     return summary, resources
 
 # ## 7. Correctness audits
@@ -521,8 +527,9 @@ def measure(sha, work, app_pid, pg_pid):
     audits.to_csv(work / "audits.csv")
     rows = [dict(group=r.endpoint, metric=k, value=r[k]) for _, r in summary.iterrows()
             for k in ("achieved_rps", "p50_ms", "p95_ms", "p99_ms", "err_pct")]
-    rows += [dict(group="resources", metric=k, value=float(resources[k][0])) for k in resources.columns.drop("invalid")]
-    return dict(rows=pd.DataFrame(rows), summary=summary, resources=resources, audits=audits, invalid=resources.invalid[0])
+    rows += [dict(group="resources", metric=k, value=float(resources[k][0])) for k in resources.columns.drop(["invalid", "saturated"])]
+    return dict(rows=pd.DataFrame(rows), summary=summary, resources=resources, audits=audits,
+                invalid=resources.invalid[0], saturated=resources.saturated[0])
 
 # ## 9. Report
 # `results/report-<time>-<users>u.md`: host, settings, every finished run (valid or not) and, once all runs are valid, the comparison (median [min–max] per commit, Δ against the first commit).
@@ -564,7 +571,8 @@ def write_report():
     total = RUNS * len(REFS)
     settings = [("Commits", ", ".join(f"{r} ({SHAS[r][:12]})" for r in REFS)), ("Active users", USERS), ("Runs per commit", RUNS),
                 ("Seeded users", CFG["N_USERS"]), ("Warmup / measured / drain (s)", f"{WARMUP} / {DURATION} / {CFG['DRAIN_S']}"),
-                ("k6 workers", min(CFG["K6_WORKERS"], USERS)), ("Like probability", CFG["LIKE_P"]),
+                ("k6 workers", min(CFG["K6_WORKERS"], USERS)), ("Max in-flight requests", CFG["MAX_INFLIGHT"]),
+                ("Like probability", CFG["LIKE_P"]),
                 ("Swipe targets", CFG["TARGETS"] + (f": {CFG['HOT_SHARE']:g} of swipes to ids {CFG['N_USERS'] - CFG['HOT_N'] + 1}..{CFG['N_USERS']}, Zipf {CFG['HOT_ZIPF']:g}"
                                                     if CFG["TARGETS"] == "hot" else "")), ("JVM", CFG["JVM_OPTS"]), ("PostgreSQL", CFG["PG_OPTS"]),
                 ("Scenario", SCRIPT.name)]
@@ -575,10 +583,10 @@ def write_report():
            "## 1. Settings", "", md_table(pd.DataFrame(settings, columns=["Setting", "Value"])), "",
            "## 2. Runs", ""]
     for r in ALL:
-        status = f"INVALID: {r['invalid']}" if r["invalid"] else "valid"
+        status = f"INVALID: {r['invalid']}" if r["invalid"] else f"saturated: {r['saturated']}" if r["saturated"] else "valid"
         out += [f"### {r['ref']} run {r['run']}/{RUNS}: {status}", "", f"Archive: `{r['work'].name}.zip`", "",
                 md_table(r["summary"]), "",
-                md_table(r["resources"].drop(columns="invalid").T.reset_index().set_axis(["Resource", "Value"], axis=1)), "",
+                md_table(r["resources"].drop(columns=["invalid", "saturated"]).T.reset_index().set_axis(["Resource", "Value"], axis=1)), "",
                 md_table(r["audits"].reset_index().set_axis(["Audit", "Count"], axis=1)), ""]
     out += ["## 3. Comparison", ""]
     if any(r["invalid"] for r in ALL):
@@ -586,7 +594,9 @@ def write_report():
     elif len(ALL) < total:
         out.append(f"Pending: {total - len(ALL)} run(s) left.")
     else:
-        out += ["Median [min–max] per commit; Δ against the first commit.", ""] + comparison()
+        out += ["Median [min–max] per commit; Δ against the first commit."
+                + (" Saturated runs are included: the app could not serve their offered load." if any(r["saturated"] for r in ALL) else ""),
+                ""] + comparison()
     REPORT_PATH.write_text("\n".join(out) + "\n")
 
 # ## 10. Run all commits
