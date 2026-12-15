@@ -1,5 +1,5 @@
-// k6 measure_simulated_traffic scenario for bench.ipynb: user behavior model (sessions of swiping and chatting).
-// The notebook writes seed.json (settings, tokens, seeded chats) next to this file and runs k6 on it.
+// k6 simulate_traffic scenario for bench.py: user behavior model (sessions of swiping and chatting).
+// bench.py writes seed.json (settings, tokens, seeded chats) next to this file and runs k6 on it.
 // Each VU simulates every WORKERS-th active user; requests are fired at their scheduled time without
 // waiting for earlier responses (open-loop).
 import http from 'k6/http';
@@ -7,7 +7,36 @@ import { Counter, Rate, Trend } from 'k6/metrics';
 import { setTimeout } from 'k6/timers';
 import { SharedArray } from 'k6/data';
 
-const SEED = new SharedArray('seed', () => [JSON.parse(open('./seed.json'))])[0];
+type Rng = () => number;
+
+interface Cfg {
+    base: string; t0: number; warmup: number; duration: number; drain: number; lead: number;
+    users: number; workers: number; seed: number; n_users: number;
+    cycle_s: number; swipe_share: number; swipe_gap: [number, number]; like_p: number; recs_limit: number;
+    poll_s: number; send_s: number; matches_s: number; notif_s: number; session_s: number;
+    refresh_s: number; unmatch_s: number; profile_s: number;
+    targets: 'recommendations' | 'hot'; hot_share: number; hot_n: number; hot_zipf: number;
+}
+
+interface Seed {
+    cfg: Cfg;
+    tokens: Record<string, string>;
+    refresh: Record<string, string>;
+    chats: Record<string, number[]>;
+    hist_before: Record<string, number>;
+}
+
+interface UserState {
+    uid: number;
+    recs: number[];
+    seen: Set<number>;
+    fetching: boolean;
+    chats: number[];
+    chat: number | null;
+    refresh: string;
+}
+
+const SEED: Seed = new SharedArray('seed', () => [JSON.parse(open('./seed.json'))])[0] as Seed;
 const C = SEED.cfg;
 const BASE = C.base;
 const T0 = C.t0 * 1000;                 // epoch ms at which the schedule starts
@@ -24,13 +53,14 @@ const lag = new Trend('lag', true);
 const sseHeld = new Counter('sse_held');
 const sseFailed = new Counter('sse_failed');
 
-// Thresholds that always pass make k6 report per-endpoint sub-metrics in the summary.
-const thresholds = { lag: ['max>=0'] };
-for (const e of ENDPOINTS) {
-    thresholds[`offered{endpoint:${e}}`] = ['count>=0'];
-    thresholds[`completed{endpoint:${e}}`] = ['count>=0'];
-    thresholds[`errors{endpoint:${e}}`] = ['rate>=0'];
-    thresholds[`lat{endpoint:${e}}`] = ['max>=0'];
+// Thresholds that always pass make k6 report sub-metrics in the summary: per endpoint, and swipes per target kind.
+const thresholds: Record<string, string[]> = { lag: ['max>=0'] };
+const selectors = ENDPOINTS.map((e) => `endpoint:${e}`).concat(['endpoint:swipe,target:hot', 'endpoint:swipe,target:cold']);
+for (const s of selectors) {
+    thresholds[`offered{${s}}`] = ['count>=0'];
+    thresholds[`completed{${s}}`] = ['count>=0'];
+    thresholds[`errors{${s}}`] = ['rate>=0'];
+    thresholds[`lat{${s}}`] = ['max>=0'];
 }
 
 export const options = {
@@ -46,9 +76,9 @@ export const options = {
     systemTags: ['status', 'method', 'name', 'scenario', 'error_code'],
 };
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function rng(seed) {
+function rng(seed: number): Rng {
     // mulberry32: same schedule for every run with the same seed
     let a = seed >>> 0;
     return () => {
@@ -59,9 +89,11 @@ function rng(seed) {
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
 }
-const uniform = (r, lo, hi) => lo + (hi - lo) * r();
+const uniform = (r: Rng, lo: number, hi: number) => lo + (hi - lo) * r();
 
-function buildSchedule(u, ev) {
+type Event = [number, number, string];
+
+function buildSchedule(u: number, ev: Event[]) {
     const r = rng(C.seed * 100003 + u);
     const cycle = C.cycle_s;
     let c = -uniform(r, 0, cycle);
@@ -80,41 +112,43 @@ function buildSchedule(u, ev) {
         c = chEnd;
     }
     for (const [kind, period] of [['matches', C.matches_s], ['notifications', C.notif_s], ['session', C.session_s],
-        ['refresh', C.refresh_s], ['unmatch', C.unmatch_s], ['profile', C.profile_s]]) {
+        ['refresh', C.refresh_s], ['unmatch', C.unmatch_s], ['profile', C.profile_s]] as [string, number][]) {
         for (let t = uniform(r, 0, period); t < T_END; t += period) ev.push([t, u, kind]);
     }
 }
 
 let pending = 0;
 
-async function call(endpoint, t, method, path, uid, body, ok, wantBody) {
+async function call(endpoint: string, t: number, method: string, path: string, uid: number | null, body: object | null,
+                    ok: number[], wantBody = false, extraTags: Record<string, string> = {}) {
     const measured = t >= C.warmup && t < T_END;
+    const tags = { endpoint, ...extraTags };
     if (measured) {
-        offered.add(1, { endpoint });
+        offered.add(1, tags);
         lag.add(Date.now() - (T0 + t * 1000));
     }
-    const headers = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (uid !== null) headers.Authorization = `Bearer ${SEED.tokens[uid]}`;
     pending++;
     let res;
     try {
         res = await http.asyncRequest(method, BASE + path, body === null ? null : JSON.stringify(body),
-            { headers, timeout: '30s', responseType: wantBody ? 'text' : 'none', tags: { endpoint, name: endpoint } });
+            { headers, timeout: '30s', responseType: wantBody ? 'text' : 'none', tags: { ...tags, name: endpoint } });
     } finally {
         pending--;
     }
     if (measured) {
         if (res.status > 0) {
-            completed.add(1, { endpoint });
+            completed.add(1, tags);
             const tm = res.timings;
-            lat.add(tm.blocked + tm.connecting + tm.tls_handshaking + tm.sending + tm.waiting + tm.receiving, { endpoint });
+            lat.add(tm.blocked + tm.connecting + tm.tls_handshaking + tm.sending + tm.waiting + tm.receiving, tags);
         }
-        errors.add(!ok.includes(res.status), { endpoint });
+        errors.add(!ok.includes(res.status), tags);
     }
     return res;
 }
 
-function openStream(u, until) {
+function openStream(u: number, until: number) {
     const seconds = Math.max(1, Math.round((until - Date.now()) / 1000));
     http.asyncRequest('GET', `${BASE}/api/v1/notifications/stream`, null, {
         headers: { Authorization: `Bearer ${SEED.tokens[u]}`, Accept: 'text/event-stream' },
@@ -125,12 +159,14 @@ function openStream(u, until) {
     });
 }
 
-async function fetchRecs(s, t) {
+async function fetchRecs(s: UserState, t: number) {
     s.fetching = true;
     try {
         const res = await call('recommendations', t, 'GET', `/api/v1/recommendations?limit=${C.recs_limit}`, s.uid, null, [200], true);
         if (res.status === 200) {
-            for (const it of res.json().items) if (!s.seen.has(it.id) && !s.recs.includes(it.id)) s.recs.push(it.id);
+            for (const it of (res.json() as { items: { id: number }[] }).items) {
+                if (!s.seen.has(it.id) && !s.recs.includes(it.id)) s.recs.push(it.id);
+            }
         }
     } catch (e) {
         // a malformed page leaves the buffer as it was
@@ -139,29 +175,65 @@ async function fetchRecs(s, t) {
     }
 }
 
-function swipe(s, t, r) {
-    if (s.recs.length <= 5 && !s.fetching) fetchRecs(s, t);
-    // fall back to a random profile if the recommendation page has not arrived yet
-    const target = s.recs.length ? s.recs.shift() : 1 + Math.floor(r() * C.n_users);
+/** Chooses the profile a user swipes next. */
+interface TargetPicker {
+    next(s: UserState, t: number, r: Rng): number;
+}
+
+/** Swipes through the user's recommendations, as the app serves them. */
+class RecommendationTargets implements TargetPicker {
+    next(s: UserState, t: number, r: Rng) {
+        if (s.recs.length <= 5 && !s.fetching) fetchRecs(s, t);
+        // fall back to a random profile if the recommendation page has not arrived yet
+        return s.recs.length ? s.recs.shift()! : 1 + Math.floor(r() * C.n_users);
+    }
+}
+
+/** Sends a share of swipes to the hot profiles, the hot_n highest user ids (Zipf by rank, rank 1 = n_users); the rest come from recommendations. */
+class HotProfileTargets implements TargetPicker {
+    private readonly recs = new RecommendationTargets();
+    private readonly weights = Array.from({ length: C.hot_n }, (_, i) => Math.pow(i + 1, -C.hot_zipf));
+
+    next(s: UserState, t: number, r: Rng) {
+        if (r() < C.hot_share) {
+            // only hot profiles this user has not swiped yet, so hot swipes are new swipes rather than 409s
+            let total = 0;
+            for (let i = 0; i < C.hot_n; i++) if (!s.seen.has(C.n_users - i)) total += this.weights[i];
+            let x = r() * total;
+            for (let i = 0; i < C.hot_n && total > 0; i++) {
+                if (s.seen.has(C.n_users - i)) continue;
+                x -= this.weights[i];
+                if (x <= 0) return C.n_users - i;
+            }
+        }
+        return this.recs.next(s, t, r);
+    }
+}
+
+const PICKER: TargetPicker = C.targets === 'hot' ? new HotProfileTargets() : new RecommendationTargets();
+
+function swipe(s: UserState, t: number, r: Rng) {
+    const target = PICKER.next(s, t, r);
     if (target === s.uid) return;
     s.seen.add(target);
     const action = r() < C.like_p ? 'like' : 'pass';
-    call('swipe', t, 'POST', '/api/v1/swipes', s.uid, { target_id: target, action }, [201, 409]);
+    call('swipe', t, 'POST', '/api/v1/swipes', s.uid, { target_id: target, action }, [201, 409], false,
+        { target: C.targets === 'hot' && target > C.n_users - C.hot_n ? 'hot' : 'cold' });
 }
 
-async function login(s, t) {
+async function login(s: UserState, t: number) {
     const res = await call('login', t, 'POST', '/api/v1/auth/login', null,
         { email: `u${s.uid}@bench.test`, password: '123456' }, [200], true);
-    if (res.status === 200) s.refresh = res.json().refresh_token;
+    if (res.status === 200) s.refresh = (res.json() as { refresh_token: string }).refresh_token;
     await call('profile_get', t, 'GET', '/api/v1/users/me', s.uid, null, [200]);
 }
 
-async function refresh(s, t) {
+async function refresh(s: UserState, t: number) {
     const res = await call('refresh', t, 'POST', '/api/v1/auth/refresh', null, { refresh_token: s.refresh }, [200], true);
-    if (res.status === 200) s.refresh = res.json().refresh_token;
+    if (res.status === 200) s.refresh = (res.json() as { refresh_token: string }).refresh_token;
 }
 
-function dispatch(s, kind, t, r) {
+function dispatch(s: UserState, kind: string, t: number, r: Rng) {
     // state changes happen here, in schedule order; requests run concurrently
     switch (kind) {
         case 'swipe': return swipe(s, t, r);
@@ -193,16 +265,16 @@ function dispatch(s, kind, t, r) {
     }
 }
 
-const ORDER = { chat_close: 0, chat_open: 1 };   // chat_open before same-time polls; chat_close after the previous block
+const ORDER: Record<string, number> = { chat_close: 0, chat_open: 1 };   // chat_open before same-time polls; chat_close after the previous block
 
 export default async function () {
-    const users = [];
+    const users: number[] = [];
     for (let u = __VU; u <= C.users; u += C.workers) users.push(u);
-    const events = [];
+    const events: Event[] = [];
     for (const u of users) buildSchedule(u, events);
     events.sort((a, b) => a[0] - b[0] || (ORDER[a[2]] ?? 2) - (ORDER[b[2]] ?? 2));
-    const states = new Map(users.map((u) => [u, {
-        uid: u, recs: [], seen: new Set(), fetching: false,
+    const states = new Map<number, UserState>(users.map((u) => [u, {
+        uid: u, recs: [], seen: new Set<number>(), fetching: false,
         chats: Array.from(SEED.chats[u] || []), chat: null, refresh: SEED.refresh[u],
     }]));
 
@@ -218,7 +290,7 @@ export default async function () {
         const wait = T0 + t * 1000 - Date.now();
         // always yield, even when late, so responses are processed and connections reused
         await sleep(Math.max(0, wait));
-        dispatch(states.get(u), kind, t, r);
+        dispatch(states.get(u)!, kind, t, r);
     }
     const end = T0 + T_END * 1000 - Date.now();
     if (end > 0) await sleep(end);
@@ -226,6 +298,6 @@ export default async function () {
     while (pending > 0 && Date.now() < drainUntil) await sleep(100);
 }
 
-export function handleSummary(data) {
+export function handleSummary(data: object) {
     return { 'k6-summary.json': JSON.stringify(data, null, 1), stdout: 'k6 finished\n' };
 }
