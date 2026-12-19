@@ -1,6 +1,9 @@
 package com.example.heartlink.common.ratelimit;
 
 import com.example.heartlink.chat.ChatController;
+import com.example.heartlink.common.admission.DatabaseAdmission;
+import com.example.heartlink.common.admission.DatabaseAdmissionConfig;
+import com.example.heartlink.common.admission.DatabaseAdmissionInterceptor;
 import com.example.heartlink.chat.ChatService;
 import com.example.heartlink.chat.dto.MessageResponse;
 import com.example.heartlink.common.security.JwtAuthFilter;
@@ -36,7 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         controllers = {SwipeController.class, ChatController.class},
         properties = "app.rate-limit.enabled=false"
 )
-@Import({RateLimitConfig.class, SecurityConfig.class, JwtService.class, JwtAuthFilter.class})
+@Import({RateLimitConfig.class, DatabaseAdmissionConfig.class, SecurityConfig.class, JwtService.class, JwtAuthFilter.class})
 class RateLimitDisabledWebTests {
 
     @Autowired MockMvc mvc;
@@ -50,6 +53,8 @@ class RateLimitDisabledWebTests {
     void disabledLimiterCreatesNoBeansAndAllowsHighBurstWithout429() throws Exception {
         assertThat(context.getBeansOfType(SlidingWindowRateLimiter.class)).isEmpty();
         assertThat(context.getBeansOfType(RateLimitInterceptor.class)).isEmpty();
+        assertThat(context.getBeansOfType(DatabaseAdmission.class)).isEmpty();
+        assertThat(context.getBeansOfType(DatabaseAdmissionInterceptor.class)).isEmpty();
 
         when(swipeService.swipe(anyLong(), any()))
                 .thenReturn(new SwipeResponse(1L, false, null));
