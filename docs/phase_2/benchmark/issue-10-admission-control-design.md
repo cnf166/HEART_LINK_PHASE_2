@@ -1,8 +1,6 @@
 # Issue #10 — Bounded Database Admission Design
 
-Status: **Implemented as a disabled-by-default candidate; not benchmark-proven.**
-
-Implementation note: The MVC admission gate derives its global limit from the active Hikari datasource maximum at startup, caps swipes at that maximum minus the configured reserve, and rejects immediately with `503 SERVICE_BUSY`. Its feature flag defaults to false. Automated tests cover permit bounds and cleanup, MVC rejection, quota ordering, Hikari-derived capacity, and disabled startup. No performance experiment has been run; the initial two-slot reserve remains an unmeasured candidate value.
+Status: **Implementation-ready candidate design; not benchmark-proven.**
 
 This design addresses GitHub Issue [#10](https://github.com/cnf166/HEART_LINK_PHASE_2/issues/10). The user has explicitly authorized proceeding despite the incomplete Issue #9 evidence. This document does not claim that admission control improves throughput or meets Issue #9's performance targets.
 
