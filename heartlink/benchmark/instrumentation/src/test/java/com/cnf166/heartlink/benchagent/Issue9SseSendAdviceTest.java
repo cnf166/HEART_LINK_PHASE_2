@@ -44,5 +44,47 @@ class Issue9SseSendAdviceTest {
         assertEquals("483", Issue9Agent.SseSendAdvice.beforeSend(event));
     }
 
+    @Test
+    void correlatesChatMessageHintAndRecordsSendOutcomeSeparately() throws Exception {
+        Field output = Issue9AgentSink.class.getDeclaredField("sseOutput");
+        output.setAccessible(true);
+        output.set(null, temp.resolve("chat-emits.jsonl"));
+        var event = SseEmitter.event().id("901").name("message.created")
+                .data(Map.of("match_id", 42, "message_id", 901));
+
+        String token = Issue9Agent.SseSendAdvice.beforeSend(event);
+        assertEquals("chat:901", token);
+        Issue9Agent.SseSendAdvice.afterSend(token, null);
+        Issue9Agent.SseSendAdvice.afterSend("chat:902", new IOException("socket closed"));
+
+        String outputText = Files.readString(temp.resolve("chat-emits.jsonl"));
+        assertTrue(outputText.contains("\"type\":\"chat_hint_emit\""));
+        assertTrue(outputText.contains("\"message_id\":\"901\""));
+        assertTrue(outputText.contains("\"success\":true"));
+        assertTrue(outputText.contains("\"message_id\":\"902\""));
+        assertTrue(outputText.contains("\"success\":false"));
+    }
+
+    @Test
+    void capturesTomcatThreadsConnectionsAndAcceptCountFromProtocol() throws Exception {
+        Field runtime = Issue9AgentSink.class.getDeclaredField("runtimeOutput");
+        runtime.setAccessible(true);
+        runtime.set(null, temp.resolve("runtime.jsonl"));
+
+        Issue9Agent.TomcatStartAdvice.afterStart(new FakeProtocol());
+
+        String outputText = Files.readString(temp.resolve("runtime.jsonl"));
+        assertTrue(outputText.contains("\"setting\":\"max_threads\",\"value\":200")
+                || (outputText.contains("\"setting\":\"max_threads\"") && outputText.contains("\"value\":200")));
+        assertTrue(outputText.contains("\"setting\":\"max_connections\"") && outputText.contains("\"value\":8192"));
+        assertTrue(outputText.contains("\"setting\":\"accept_count\"") && outputText.contains("\"value\":100"));
+    }
+
     private record MatchEvent(Long notificationId, Long matchId) { }
+
+    public static final class FakeProtocol {
+        public int getMaxThreads() { return 200; }
+        public int getMaxConnections() { return 8192; }
+        public int getAcceptCount() { return 100; }
+    }
 }

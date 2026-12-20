@@ -113,18 +113,22 @@ public final class Issue9Agent {
     public static final class SseSendAdvice {
         @Advice.OnMethodEnter
         public static String beforeSend(@Advice.Argument(0) Object eventBuilder) {
-            return notificationId(eventBuilder);
+            return eventToken(eventBuilder);
         }
 
         @Advice.OnMethodExit(onThrowable = Throwable.class)
-        public static void afterSend(@Advice.Enter String notificationId,
+        public static void afterSend(@Advice.Enter String token,
                                      @Advice.Thrown Throwable failure) {
-            if (notificationId != null) {
-                Issue9AgentSink.notificationEmit(notificationId, failure == null, failure);
+            if (token != null) {
+                if (token.startsWith("chat:")) {
+                    Issue9AgentSink.chatHintEmit(token.substring(5), failure == null, failure);
+                } else {
+                    Issue9AgentSink.notificationEmit(token, failure == null, failure);
+                }
             }
         }
 
-        private static String notificationId(Object builder) {
+        public static String eventToken(Object builder) {
             try {
                 var field = builder.getClass().getDeclaredField("dataToSend");
                 field.setAccessible(true);
@@ -135,9 +139,12 @@ public final class Issue9Agent {
                     Object value = item.getClass().getMethod("getData").invoke(item);
                     if (value instanceof String part) text += part;
                 }
-                if (!text.contains("event:match.created")) return null;
+                boolean isMatch = text.contains("event:match.created");
+                boolean isChat = !isMatch && text.contains("event:message.created");
+                if (!isMatch && !isChat) return null;
                 var matcher = java.util.regex.Pattern.compile("(?:^|\\n)id:([0-9]+)(?:\\n|$)").matcher(text);
-                return matcher.find() ? matcher.group(1) : null;
+                if (!matcher.find()) return null;
+                return isChat ? "chat:" + matcher.group(1) : matcher.group(1);
             } catch (Throwable ignored) {
                 return null;
             }
@@ -147,12 +154,16 @@ public final class Issue9Agent {
     public static final class TomcatStartAdvice {
         @Advice.OnMethodExit
         public static void afterStart(@Advice.This Object protocol) {
-            try {
-                Object endpoint = protocol.getClass().getMethod("getEndpoint").invoke(protocol);
-                Object maxThreads = endpoint.getClass().getMethod("getMaxThreads").invoke(endpoint);
-                Issue9AgentSink.runtimeSetting("tomcat", "max_threads", maxThreads);
-            } catch (Throwable error) {
-                Issue9AgentSink.instrumentationError("tomcat_runtime_config", protocol.getClass().getName(), error);
+            for (String[] pair : new String[][]{
+                    {"max_threads", "getMaxThreads"},
+                    {"max_connections", "getMaxConnections"},
+                    {"accept_count", "getAcceptCount"}}) {
+                try {
+                    Issue9AgentSink.runtimeSetting("tomcat", pair[0],
+                            protocol.getClass().getMethod(pair[1]).invoke(protocol));
+                } catch (Throwable error) {
+                    Issue9AgentSink.instrumentationError("tomcat_runtime_config", pair[1], error);
+                }
             }
         }
     }

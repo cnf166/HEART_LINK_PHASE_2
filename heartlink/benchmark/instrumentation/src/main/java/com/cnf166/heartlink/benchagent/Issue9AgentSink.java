@@ -89,6 +89,14 @@ public final class Issue9AgentSink {
         append(sseOutput, record);
     }
 
+    public static void chatHintEmit(String messageId, boolean successful, Throwable failure) {
+        Map<String, Object> record = base("chat_hint_emit");
+        record.put("message_id", messageId);
+        record.put("success", successful);
+        if (failure != null) record.put("error_type", failure.getClass().getName());
+        append(sseOutput, record);
+    }
+
     public static void instrumentationError(String stage, String target, Throwable failure) {
         Map<String, Object> record = base("instrumentation_error");
         record.put("stage", stage);
