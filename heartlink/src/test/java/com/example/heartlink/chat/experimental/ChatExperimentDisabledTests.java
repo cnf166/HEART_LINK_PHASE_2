@@ -84,7 +84,7 @@ class ChatExperimentDisabledTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.next_before").value(org.hamcrest.Matchers.nullValue()))
-                .andExpect(jsonPath("$.next_after").doesNotExist());
+                .andExpect(jsonPath("$.next_after").value(org.hamcrest.Matchers.nullValue()));
 
         mvc.perform(get("/api/v1/experimental/matches/" + matchId + "/messages?after=0")
                         .header("Authorization", authA))
