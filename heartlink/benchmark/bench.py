@@ -17,7 +17,7 @@ from pathlib import Path
 
 ON_KAGGLE = Path("/kaggle/working").exists()
 QUICK = bool(int(os.environ.get("HL_QUICK", "0")))   # True = pipeline check only, do NOT report these numbers
-REFS = os.environ.get("HL_REFS", "6703b4f,968775e").split(",")   # baseline first, then candidate(s)
+REFS = os.environ.get("HL_REFS", "bench/baseline-liked-first,vinh/master").split(",")   # baseline first, then candidate(s)
 RUNS = int(os.environ.get("HL_RUNS", "1" if QUICK else "3"))       # runs per commit
 USERS = int(os.environ.get("HL_USERS", "100" if QUICK else "2000"))   # concurrent active users
 
@@ -159,7 +159,15 @@ if ON_KAGGLE:
 
 def git(*args):
     return subprocess.run(["git", "-C", str(REPO_ROOT), *args], text=True, capture_output=True, check=True).stdout.strip()
-SHAS = {ref: git("rev-parse", "--verify", f"{ref}^{{commit}}") for ref in REFS}
+def resolve(ref):
+    # On Kaggle only HL_BRANCH is a local branch; other branches exist only as origin/<ref>.
+    for name in (ref, f"origin/{ref}"):
+        r = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", "-q", f"{name}^{{commit}}"],
+                           text=True, capture_output=True)
+        if r.returncode == 0:
+            return r.stdout.strip()
+    raise RuntimeError(f"Unknown ref {ref!r}: push it, or give a commit")
+SHAS = {ref: resolve(ref) for ref in REFS}
 SCRIPT = REPO_ROOT / "heartlink" / "benchmark" / "simulate_traffic.ts"
 print(SHAS, f"| {SCRIPT.name} from", "branch " + BRANCH if ON_KAGGLE else "working tree")
 
