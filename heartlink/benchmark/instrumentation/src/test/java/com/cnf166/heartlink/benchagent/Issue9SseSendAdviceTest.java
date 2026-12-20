@@ -65,5 +65,26 @@ class Issue9SseSendAdviceTest {
         assertTrue(outputText.contains("\"success\":false"));
     }
 
+    @Test
+    void capturesTomcatThreadsConnectionsAndAcceptCountFromProtocol() throws Exception {
+        Field runtime = Issue9AgentSink.class.getDeclaredField("runtimeOutput");
+        runtime.setAccessible(true);
+        runtime.set(null, temp.resolve("runtime.jsonl"));
+
+        Issue9Agent.TomcatStartAdvice.afterStart(new FakeProtocol());
+
+        String outputText = Files.readString(temp.resolve("runtime.jsonl"));
+        assertTrue(outputText.contains("\"setting\":\"max_threads\",\"value\":200")
+                || (outputText.contains("\"setting\":\"max_threads\"") && outputText.contains("\"value\":200")));
+        assertTrue(outputText.contains("\"setting\":\"max_connections\"") && outputText.contains("\"value\":8192"));
+        assertTrue(outputText.contains("\"setting\":\"accept_count\"") && outputText.contains("\"value\":100"));
+    }
+
     private record MatchEvent(Long notificationId, Long matchId) { }
+
+    public static final class FakeProtocol {
+        public int getMaxThreads() { return 200; }
+        public int getMaxConnections() { return 8192; }
+        public int getAcceptCount() { return 100; }
+    }
 }

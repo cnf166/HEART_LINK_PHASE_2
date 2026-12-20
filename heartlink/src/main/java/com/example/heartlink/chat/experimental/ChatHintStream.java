@@ -26,7 +26,9 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongFunction;
 
 /**
@@ -74,9 +76,9 @@ public class ChatHintStream {
         }
         SseEmitter emitter = emitterFactory.apply(timeout);
         Connection connection = new Connection(userId, expiresAt, emitter);
-        emitter.onCompletion(() -> remove(connection));
+        emitter.onCompletion(() -> markClosedAndRemove(connection));
         emitter.onTimeout(() -> close(connection));
-        emitter.onError(error -> remove(connection));
+        emitter.onError(error -> markClosedAndRemove(connection));
         connections.compute(userId, (id, current) -> {
             Set<Connection> set = current == null ? ConcurrentHashMap.newKeySet() : current;
             set.add(connection);
@@ -94,7 +96,10 @@ public class ChatHintStream {
         }
         HintPayload payload = new HintPayload(event.matchId(), event.messageId());
         for (Connection connection : clients) {
-            dispatch(connection, () -> sendNow(connection,
+            if (connection.closed()) {
+                continue;
+            }
+            dispatchHint(connection, () -> sendNow(connection,
                     SseEmitter.event()
                             .id(event.messageId().toString())
                             .name("message.created")
@@ -104,8 +109,11 @@ public class ChatHintStream {
 
     @Scheduled(fixedDelayString = "${app.chat-experiment.sse-heartbeat-interval-ms:15000}")
     public void heartbeat() {
-        connections.values().forEach(clients -> clients.forEach(connection ->
-                dispatch(connection, () -> sendNow(connection, SseEmitter.event().comment("heartbeat")))));
+        connections.values().forEach(clients -> clients.forEach(connection -> {
+            if (!connection.closed()) {
+                dispatchHeartbeat(() -> sendNow(connection, SseEmitter.event().comment("heartbeat")));
+            }
+        }));
     }
 
     public int activeConnectionCount() {
@@ -116,18 +124,32 @@ public class ChatHintStream {
         return droppedHints.get();
     }
 
-    private void dispatch(Connection connection, Runnable task) {
+    private void dispatchHint(Connection connection, Runnable task) {
         try {
             dispatcher.execute(task);
         } catch (RejectedExecutionException rejected) {
+            // Never acquire per-connection send lock on the AFTER_COMMIT HTTP thread.
             droppedHints.incrementAndGet();
-            log.debug("Chat SSE dispatch queue full; closing slow stream for user {}", connection.userId());
-            close(connection);
+            log.debug("Chat SSE dispatch queue full; dropping hint for user {} (PostgreSQL remains durable)",
+                    connection.userId());
+        }
+    }
+
+    private void dispatchHeartbeat(Runnable task) {
+        try {
+            dispatcher.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            // Skipping a heartbeat tick under transient saturation must not evict healthy streams
+            // or inflate dropped hint counts.
         }
     }
 
     private void sendNow(Connection connection, SseEmitter.SseEventBuilder event) {
-        synchronized (connection) {
+        if (connection.closed()) {
+            return;
+        }
+        connection.lock();
+        try {
             if (connection.closed()) {
                 return;
             }
@@ -145,6 +167,8 @@ public class ChatHintStream {
                         connection.userId(), exception);
                 closeLocked(connection);
             }
+        } finally {
+            connection.unlock();
         }
     }
 
@@ -155,9 +179,21 @@ public class ChatHintStream {
         });
     }
 
+    private void markClosedAndRemove(Connection connection) {
+        connection.markClosed();
+        remove(connection);
+    }
+
     private void close(Connection connection) {
-        synchronized (connection) {
-            closeLocked(connection);
+        if (connection.tryLock()) {
+            try {
+                closeLocked(connection);
+            } finally {
+                connection.unlock();
+            }
+        } else {
+            // Another thread holds the send lock; mark closed & unlink without blocking.
+            markClosedAndRemove(connection);
         }
     }
 
@@ -187,7 +223,8 @@ public class ChatHintStream {
         private final Long userId;
         private final Instant expiresAt;
         private final SseEmitter emitter;
-        private boolean closed;
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+        private final ReentrantLock sendLock = new ReentrantLock();
 
         Connection(Long userId, Instant expiresAt, SseEmitter emitter) {
             this.userId = userId;
@@ -198,15 +235,11 @@ public class ChatHintStream {
         Long userId() { return userId; }
         Instant expiresAt() { return expiresAt; }
         SseEmitter emitter() { return emitter; }
-        boolean closed() { return closed; }
-
-        boolean markClosed() {
-            if (closed) {
-                return false;
-            }
-            closed = true;
-            return true;
-        }
+        boolean closed() { return closed.get(); }
+        boolean markClosed() { return closed.compareAndSet(false, true); }
+        void lock() { sendLock.lock(); }
+        boolean tryLock() { return sendLock.tryLock(); }
+        void unlock() { sendLock.unlock(); }
     }
 
     private record HintPayload(

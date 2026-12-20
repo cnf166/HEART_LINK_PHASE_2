@@ -125,11 +125,87 @@ class ChatHintStreamTests {
         assertThat(stream.activeConnectionCount()).isZero();
     }
 
+    @Test
+    void slowBlockedEmitterNeverStallsOnMessageCreatedAndHeartbeatOverflowDoesNotDropHints() throws Exception {
+        Instant now = Instant.parse("2026-12-20T12:00:00Z");
+        CountDownLatch sendEntered = new CountDownLatch(1);
+        CountDownLatch releaseSend = new CountDownLatch(1);
+        List<RecordingEmitter> created = new ArrayList<>();
+        stream = new ChatHintStream(
+                Clock.fixed(now, ZoneOffset.UTC),
+                new ChatExperimentProperties(ChatExperimentProperties.Mode.SSE, 1, 1, 15000),
+                timeout -> {
+                    RecordingEmitter emitter = new RecordingEmitter(timeout);
+                    if (created.isEmpty()) {
+                        emitter.blockSecondSend(sendEntered, releaseSend);
+                    }
+                    created.add(emitter);
+                    return emitter;
+                });
+
+        stream.subscribe(10L, now.plusSeconds(300));
+        stream.subscribe(20L, now.plusSeconds(300));
+
+        // Trigger first hint on user 10 -> occupies the single worker thread inside sendNow()
+        stream.onMessageCreated(new MessageCreated(1L, 100L, 10L));
+        assertThat(sendEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+        // Fill the 1-slot queue
+        stream.onMessageCreated(new MessageCreated(1L, 101L, 10L));
+
+        // Heartbeat while queue is full must NOT block, must NOT increment droppedHintCount,
+        // and must NOT evict healthy user 20!
+        long t0 = System.nanoTime();
+        stream.heartbeat();
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)).isLessThan(500L);
+        assertThat(stream.droppedHintCount()).isZero();
+
+        // Another hint on blocked user 10 overflows queue -> must return immediately without blocking on send lock!
+        long t1 = System.nanoTime();
+        stream.onMessageCreated(new MessageCreated(1L, 102L, 10L));
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t1)).isLessThan(500L);
+        assertThat(stream.droppedHintCount()).isEqualTo(1L);
+
+        // Unblock slow send, wait for queued task to drain, and verify healthy user 20 still receives hints
+        releaseSend.countDown();
+        assertThat(created.get(0).awaitEvents(3, 5, TimeUnit.SECONDS)).isTrue();
+        stream.onMessageCreated(new MessageCreated(2L, 200L, 20L));
+        assertThat(created.get(1).awaitEvents(2, 5, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void concurrentHintsAndHeartbeatsSerializePerConnectionSend() throws Exception {
+        Instant now = Instant.parse("2026-12-20T12:00:00Z");
+        List<RecordingEmitter> created = new ArrayList<>();
+        stream = new ChatHintStream(
+                Clock.fixed(now, ZoneOffset.UTC),
+                new ChatExperimentProperties(ChatExperimentProperties.Mode.SSE, 256, 4, 15000),
+                timeout -> {
+                    RecordingEmitter emitter = new RecordingEmitter(timeout);
+                    created.add(emitter);
+                    return emitter;
+                });
+
+        stream.subscribe(5L, now.plusSeconds(300));
+        for (int i = 1; i <= 20; i++) {
+            stream.onMessageCreated(new MessageCreated(7L, (long) i, 5L));
+            if (i % 4 == 0) {
+                stream.heartbeat();
+            }
+        }
+        assertThat(created.get(0).awaitEvents(26, 5, TimeUnit.SECONDS)).isTrue();
+        assertThat(created.get(0).concurrentOverlapDetected()).isFalse();
+    }
+
     private static final class RecordingEmitter extends SseEmitter {
         private final List<String> frames = new ArrayList<>();
         private final AtomicBoolean completed = new AtomicBoolean(false);
+        private final AtomicBoolean inSend = new AtomicBoolean(false);
+        private final AtomicBoolean overlapDetected = new AtomicBoolean(false);
         private final CountDownLatch completedLatch = new CountDownLatch(1);
         private volatile boolean failAfterFirst = false;
+        private volatile CountDownLatch blockEntered;
+        private volatile CountDownLatch blockRelease;
         private int sendCount = 0;
 
         RecordingEmitter(long timeout) {
@@ -140,23 +216,53 @@ class ChatHintStreamTests {
             this.failAfterFirst = true;
         }
 
+        void blockSecondSend(CountDownLatch entered, CountDownLatch release) {
+            this.blockEntered = entered;
+            this.blockRelease = release;
+        }
+
         @Override
-        public synchronized void send(SseEventBuilder builder) throws IOException {
-            sendCount++;
-            if (failAfterFirst && sendCount > 1) {
-                throw new IOException("simulated broken pipe");
+        public void send(SseEventBuilder builder) throws IOException {
+            if (!inSend.compareAndSet(false, true)) {
+                overlapDetected.set(true);
             }
-            StringBuilder sb = new StringBuilder();
-            for (var part : builder.build()) {
-                Object data = part.getData();
-                if (data instanceof String text) {
-                    sb.append(text);
-                } else if (data != null) {
-                    sb.append(tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(data));
+            try {
+                int current;
+                synchronized (this) {
+                    sendCount++;
+                    current = sendCount;
                 }
+                if (current == 2 && blockEntered != null && blockRelease != null) {
+                    blockEntered.countDown();
+                    try {
+                        blockRelease.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                if (failAfterFirst && current > 1) {
+                    throw new IOException("simulated broken pipe");
+                }
+                StringBuilder sb = new StringBuilder();
+                for (var part : builder.build()) {
+                    Object data = part.getData();
+                    if (data instanceof String text) {
+                        sb.append(text);
+                    } else if (data != null) {
+                        sb.append(tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(data));
+                    }
+                }
+                synchronized (this) {
+                    frames.add(sb.toString());
+                    notifyAll();
+                }
+            } finally {
+                inSend.set(false);
             }
-            frames.add(sb.toString());
-            notifyAll();
+        }
+
+        boolean concurrentOverlapDetected() {
+            return overlapDetected.get();
         }
 
         @Override

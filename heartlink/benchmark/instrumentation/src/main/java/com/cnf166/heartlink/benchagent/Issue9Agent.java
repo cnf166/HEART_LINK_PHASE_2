@@ -128,7 +128,7 @@ public final class Issue9Agent {
             }
         }
 
-        private static String eventToken(Object builder) {
+        public static String eventToken(Object builder) {
             try {
                 var field = builder.getClass().getDeclaredField("dataToSend");
                 field.setAccessible(true);
@@ -154,12 +154,16 @@ public final class Issue9Agent {
     public static final class TomcatStartAdvice {
         @Advice.OnMethodExit
         public static void afterStart(@Advice.This Object protocol) {
-            try {
-                Object endpoint = protocol.getClass().getMethod("getEndpoint").invoke(protocol);
-                Object maxThreads = endpoint.getClass().getMethod("getMaxThreads").invoke(endpoint);
-                Issue9AgentSink.runtimeSetting("tomcat", "max_threads", maxThreads);
-            } catch (Throwable error) {
-                Issue9AgentSink.instrumentationError("tomcat_runtime_config", protocol.getClass().getName(), error);
+            for (String[] pair : new String[][]{
+                    {"max_threads", "getMaxThreads"},
+                    {"max_connections", "getMaxConnections"},
+                    {"accept_count", "getAcceptCount"}}) {
+                try {
+                    Issue9AgentSink.runtimeSetting("tomcat", pair[0],
+                            protocol.getClass().getMethod(pair[1]).invoke(protocol));
+                } catch (Throwable error) {
+                    Issue9AgentSink.instrumentationError("tomcat_runtime_config", pair[1], error);
+                }
             }
         }
     }

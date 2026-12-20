@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from issue9_monitor import Issue9Monitor, capture_pg_stat_snapshot
-from issue9_run import _git_sha, _hikari_config, _jsonl, _tomcat_max_threads
+from issue9_run import _git_sha, _hikari_config, _jsonl
 from issue11_chat_driver import run_async_chat_workload
 from issue11_metrics import (
     compute_db_read_tiers,
@@ -18,6 +18,26 @@ from issue11_metrics import (
 )
 
 BENCHMARK = Path(__file__).resolve().parent
+
+
+def _tomcat_settings(runtime_rows):
+    settings = {
+        row["setting"]: row.get("value")
+        for row in runtime_rows
+        if row.get("type") == "runtime_setting" and row.get("component") == "tomcat"
+    }
+    return settings or None
+
+
+def _stop_proc(proc, timeout=20):
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=10)
 
 
 def run_issue11_trial(
@@ -33,6 +53,7 @@ def run_issue11_trial(
     preallocated_vus=64,
     max_vus=256,
     driver_command="k6",
+    rate_limit_enabled=True,
 ):
     """Run one configured Issue #11 trial reusing Issue #9 monitor, agent, and S6 k6 driver."""
     work = Path(work)
@@ -40,38 +61,39 @@ def run_issue11_trial(
     (work / "workload-plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
 
     monitor = Issue9Monitor(dsn, app_pid, postgres_pid, work / "sampler-metrics.jsonl")
-    k6_proc = None
+    k6_warmup_proc = [None]
+    k6_measure_proc = [None]
     k6_summary_path = work / "s6-k6-summary.json"
     monitor.start()
     pg_snapshots = {}
-    message_window = {"start_id": query_db("select coalesce(max(id), 0) from messages", fetch=True)[0][0]}
-
-    def _on_start():
-        message_window["start_id"] = query_db("select coalesce(max(id), 0) from messages", fetch=True)[0][0]
-        pg_snapshots["start"] = capture_pg_stat_snapshot(dsn)
-
-    def _on_end():
-        pg_snapshots["end"] = capture_pg_stat_snapshot(dsn)
+    message_window = {
+        "start_id": query_db("select coalesce(max(id), 0) from messages", fetch=True)[0][0],
+        "end_id": None,
+    }
 
     try:
         with tempfile.TemporaryDirectory(prefix="issue11-private-") as private_dir:
             private = Path(private_dir)
-            if plan.get("s6_background_plan") is not None:
-                s6_plan_path = private / "s6-plan.json"
-                s6_seed_path = private / "s6-seed.json"
-                s6_plan_path.write_text(json.dumps(plan["s6_background_plan"]), encoding="utf-8")
+            s6_plan = plan.get("s6_background_plan")
+            s6_plan_path = private / "s6-plan.json"
+            s6_seed_path = private / "s6-seed.json"
+            if s6_plan is not None:
+                s6_plan_path.write_text(json.dumps(s6_plan), encoding="utf-8")
                 s6_seed_path.write_text(json.dumps(seed_doc["s6_seed"]), encoding="utf-8")
+
+            def _launch_k6(warmup_only):
                 k6_env = dict(os.environ)
+                summary_file = str(work / "s6-warmup-summary.json") if warmup_only else str(k6_summary_path)
                 k6_env.update({
                     "ISSUE9_PLAN_FILE": str(s6_plan_path),
                     "ISSUE9_SEED_FILE": str(s6_seed_path),
-                    "ISSUE9_SUMMARY_FILE": str(k6_summary_path),
+                    "ISSUE9_SUMMARY_FILE": summary_file,
                     "ISSUE9_PREALLOCATED_VUS": str(preallocated_vus),
                     "ISSUE9_MAX_VUS": str(max_vus),
-                    "ISSUE9_WARMUP_ONLY": "0",
+                    "ISSUE9_WARMUP_ONLY": "1" if warmup_only else "0",
                     "K6_VERSION": "1.0.0",
                 })
-                k6_proc = subprocess.Popen(
+                return subprocess.Popen(
                     [driver_command, "run", "--quiet", "--no-usage-report",
                      str(BENCHMARK / "measure_issue9_fairness.js")],
                     cwd=private,
@@ -80,30 +102,59 @@ def run_issue11_trial(
                     stderr=subprocess.PIPE,
                     text=True,
                 )
+
+            def _on_warmup_start():
+                if s6_plan is not None and plan["warmup_s"] > 0:
+                    k6_warmup_proc[0] = _launch_k6(warmup_only=True)
+
+            def _on_measure_start():
+                if k6_warmup_proc[0] is not None:
+                    try:
+                        k6_warmup_proc[0].communicate(timeout=plan["warmup_s"] + 30)
+                    except subprocess.TimeoutExpired:
+                        _stop_proc(k6_warmup_proc[0])
+                message_window["start_id"] = query_db(
+                    "select coalesce(max(id), 0) from messages", fetch=True
+                )[0][0]
+                pg_snapshots["start"] = capture_pg_stat_snapshot(dsn)
+                if s6_plan is not None:
+                    k6_measure_proc[0] = _launch_k6(warmup_only=False)
+
+            def _on_measure_end():
+                message_window["end_id"] = query_db(
+                    "select coalesce(max(id), 0) from messages", fetch=True
+                )[0][0]
+                pg_snapshots["end"] = capture_pg_stat_snapshot(dsn)
+
             driver_result = asyncio.run(run_async_chat_workload(
                 base_url=seed_doc["base_url"],
                 plan=plan,
                 matches=seed_doc["chat_matches"],
                 tokens=seed_doc["tokens"],
-                on_measure_start=_on_start,
-                on_measure_end=_on_end,
+                on_warmup_start=_on_warmup_start,
+                on_measure_start=_on_measure_start,
+                on_measure_end=_on_measure_end,
             ))
-            if k6_proc is not None:
-                stdout, stderr = k6_proc.communicate(timeout=plan["duration_s"] + 120)
+            if k6_measure_proc[0] is not None:
+                stdout, stderr = k6_measure_proc[0].communicate(timeout=plan["duration_s"] + 120)
                 (work / "s6-k6.stdout.txt").write_text(stdout, encoding="utf-8")
                 (work / "s6-k6.stderr.txt").write_text(stderr, encoding="utf-8")
     finally:
-        if k6_proc is not None and k6_proc.poll() is None:
-            k6_proc.terminate()
+        _stop_proc(k6_warmup_proc[0])
+        _stop_proc(k6_measure_proc[0])
         if "start" not in pg_snapshots:
             pg_snapshots["start"] = capture_pg_stat_snapshot(dsn)
         if "end" not in pg_snapshots:
             pg_snapshots["end"] = capture_pg_stat_snapshot(dsn)
+        if message_window["end_id"] is None:
+            message_window["end_id"] = query_db(
+                "select coalesce(max(id), 0) from messages", fetch=True
+            )[0][0]
         monitor.stop()
 
     db_rows = query_db(
-        "select id, match_id, sender_id from messages where id > %s order by id",
-        (message_window["start_id"],),
+        "select id, match_id, sender_id from messages where id > %s and id <= %s order by id",
+        (message_window["start_id"], message_window["end_id"]),
         fetch=True,
     )
     committed = [{"message_id": r[0], "match_id": r[1], "sender_id": r[2]} for r in db_rows]
@@ -124,12 +175,15 @@ def run_issue11_trial(
         if plan["run_family"] == "isolated_idle" else None
     )
     runtime_rows = _jsonl(work / "runtime-settings.jsonl")
+    tomcat = _tomcat_settings(runtime_rows)
     summary = {
         "metadata": {
+            "application_sha": plan["application_sha"],
             "benchmark_driver_sha": _git_sha(repository_root),
+            "rate_limit_enabled": bool(rate_limit_enabled),
             "plan": plan,
             "effective_pool": _hikari_config(runtime_rows) if runtime_rows else None,
-            "tomcat_max_threads": _tomcat_max_threads(runtime_rows) if runtime_rows else None,
+            "tomcat": tomcat,
             "generated_utc_ns": time.time_ns(),
         },
         "db_read_tiers": db_tiers,

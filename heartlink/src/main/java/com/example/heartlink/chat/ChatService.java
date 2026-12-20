@@ -55,13 +55,7 @@ public class ChatService {
         }
         requireUser(userId);
         requireParticipant(matches.findById(matchId).orElseThrow(this::notFound), userId);
-        // Fetch one extra row to determine whether older messages remain without a count query.
-        var page = PageRequest.of(0, limit + 1);
-        var rows = before == null ? messages.findByMatchIdOrderByIdDesc(matchId, page)
-                : messages.findByMatchIdAndIdLessThanOrderByIdDesc(matchId, before, page);
-        var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
-        Long nextBefore = rows.size() > limit ? items.getLast().id() : null;
-        return new MessagePageResponse(items, nextBefore);
+        return listBackwardPage(matchId, limit, before);
     }
 
     /**
@@ -80,18 +74,24 @@ public class ChatService {
         }
         requireUser(userId);
         requireParticipant(matches.findById(matchId).orElseThrow(this::notFound), userId);
-        var page = PageRequest.of(0, limit + 1);
         if (after != null) {
-            var rows = messages.findByMatchIdAndIdGreaterThanOrderByIdAsc(matchId, after, page);
+            var rows = messages.findByMatchIdAndIdGreaterThanOrderByIdAsc(matchId, after, PageRequest.of(0, limit + 1));
             var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
             Long nextAfter = rows.size() > limit ? items.getLast().id() : null;
             return new ExperimentalMessagePageResponse(items, null, nextAfter);
         }
+        var backward = listBackwardPage(matchId, limit, before);
+        return new ExperimentalMessagePageResponse(backward.items(), backward.nextBefore(), null);
+    }
+
+    private MessagePageResponse listBackwardPage(Long matchId, int limit, Long before) {
+        // Fetch one extra row to determine whether older messages remain without a count query.
+        var page = PageRequest.of(0, limit + 1);
         var rows = before == null ? messages.findByMatchIdOrderByIdDesc(matchId, page)
                 : messages.findByMatchIdAndIdLessThanOrderByIdDesc(matchId, before, page);
         var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
         Long nextBefore = rows.size() > limit ? items.getLast().id() : null;
-        return new ExperimentalMessagePageResponse(items, nextBefore, null);
+        return new MessagePageResponse(items, nextBefore);
     }
 
     private void requireParticipant(Match match, Long userId) {

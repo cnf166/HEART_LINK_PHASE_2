@@ -1,0 +1,13 @@
+# Reproducible Python benchmark runtime dependencies for Issue #11 async driver.
+# Install with:
+#   python3 -m venv .venv-issue11 && .venv-issue11/bin/pip install -r heartlink/benchmark/requirements-issue11.txt
+aiohttp==3.11.16
+aiohappyeyeballs==2.7.1
+aiosignal==1.4.0
+attrs==26.1.0
+frozenlist==1.8.0
+idna==3.22
+multidict==6.9.1
+propcache==0.5.4
+typing-extensions==4.16.0
+yarl==1.25.1
