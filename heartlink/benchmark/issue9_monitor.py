@@ -256,7 +256,7 @@ def capture_pg_stat_snapshot(dsn, *, pg_connect=None, tables=("users", "matches"
         cursor = connection.cursor()
         try:
             cursor.execute("""SELECT xact_commit, xact_rollback, blks_read, blks_hit,
-                                     tup_returned, tup_fetched
+                                     tup_returned, tup_fetched, deadlocks
                               FROM pg_stat_database
                               WHERE datname = current_database()""")
             db_row = cursor.fetchone()
@@ -267,6 +267,7 @@ def capture_pg_stat_snapshot(dsn, *, pg_connect=None, tables=("users", "matches"
                 "blks_hit": int(db_row[3]),
                 "tup_returned": int(db_row[4]),
                 "tup_fetched": int(db_row[5]),
+                "deadlocks": int(db_row[6]),
             }
             cursor.execute("""SELECT relname, seq_scan, seq_tup_read, idx_scan, idx_tup_fetch
                               FROM pg_stat_user_tables

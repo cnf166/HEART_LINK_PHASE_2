@@ -23,6 +23,7 @@ class Issue11MetricsTest(unittest.TestCase):
                 "blks_hit": blks_hit,
                 "tup_returned": messages_idx_fetch,
                 "tup_fetched": messages_idx_fetch,
+                "deadlocks": 0,
             },
             "tables": {
                 "users": {"seq_scan": 0, "seq_tup_read": 0, "idx_scan": users_idx_scan, "idx_tup_fetch": users_idx_scan},
@@ -139,7 +140,7 @@ class Issue11MetricsTest(unittest.TestCase):
                 self.last = sql
 
             def fetchone(self):
-                return (10, 0, 2, 100, 50, 20)
+                return (10, 0, 2, 100, 50, 20, 0)
 
             def fetchall(self):
                 if "pg_statio_user_tables" in self.last:
@@ -170,6 +171,7 @@ class Issue11MetricsTest(unittest.TestCase):
         self.assertFalse(snap["pg_stat_statements_available"])
         self.assertEqual(snap["tables"]["messages"]["idx_scan"], 5)
         self.assertEqual(snap["io"]["messages"]["heap_blks_read"], 1)
+        self.assertEqual(snap["database"]["deadlocks"], 0)
 
 
 if __name__ == "__main__":

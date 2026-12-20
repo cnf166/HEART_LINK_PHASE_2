@@ -87,6 +87,7 @@ def compute_db_read_tiers(start_snapshot, end_snapshot, *, logical_poll_requests
         "tier4_messages_physical_blks_read": messages_physical_blks_read,
         "tier4_buffer_blks_hit": buffer_blks_hit,
         "xact_commit_delta": _delta(end_db, start_db, "xact_commit"),
+        "deadlocks_delta": _delta(end_db, start_db, "deadlocks"),
     }
 
 
