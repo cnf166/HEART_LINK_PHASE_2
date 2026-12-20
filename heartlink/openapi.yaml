@@ -198,19 +198,20 @@ paths:
     post:
       tags: [Chat]
       summary: Send a text message to an active match
-      description: Sender is determined by JWT. Only active match participants can send messages. Text is stored as plain text; render it as text on the client.
+      description: Sender is determined by JWT. Only active match participants can send messages. Text is stored as plain text; render it as text on the client. The client generates a new random idempotency_key (UUID v4) per message and reuses it when retrying that message; for at least 24 hours a retry with the same key and content returns the original message instead of sending again.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [content]
+              required: [content, idempotency_key]
               properties:
                 content: { type: string, minLength: 1, maxLength: 2000, example: "Chào bạn!" }
+                idempotency_key: { type: string, format: uuid, example: "3f2b8c1e-5d4a-4e9b-9c7f-1a2b3c4d5e6f" }
       responses:
         '201':
-          description: Message persisted
+          description: Message persisted, or the original message replayed for a retry
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Message' }
@@ -218,6 +219,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
     get:
       tags: [Chat]
       summary: Read message history of an active match
