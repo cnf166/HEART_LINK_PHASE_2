@@ -193,7 +193,14 @@ public class ChatHintStream {
             }
         } else {
             // Another thread holds the send lock; mark closed & unlink without blocking.
-            markClosedAndRemove(connection);
+            if (connection.markClosed()) {
+                remove(connection);
+                try {
+                    connection.emitter().complete();
+                } catch (RuntimeException ignored) {
+                    // Emitter may already be completed by servlet container disconnect.
+                }
+            }
         }
     }
 
