@@ -1,9 +1,12 @@
 package com.example.heartlink.chat;
 
 import com.example.heartlink.chat.dto.*;
+import com.example.heartlink.chat.experimental.ExperimentalMessagePageResponse;
+import com.example.heartlink.chat.experimental.MessageCreated;
 import com.example.heartlink.common.error.ApiException;
 import com.example.heartlink.entity.*;
 import com.example.heartlink.repository.*;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -15,12 +18,15 @@ public class ChatService {
     private final MatchRepository matches;
     private final MessageRepository messages;
     private final UserRepository users;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
-    public ChatService(MatchRepository matches, MessageRepository messages, UserRepository users, Clock clock) {
+    public ChatService(MatchRepository matches, MessageRepository messages, UserRepository users,
+                       ApplicationEventPublisher events, Clock clock) {
         this.matches = matches;
         this.messages = messages;
         this.users = users;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -34,8 +40,11 @@ public class ChatService {
         var match = matches.findByIdForMessage(matchId).orElseThrow(this::notFound);
         requireParticipant(match, userId);
         var sender = match.getUserA().getId().equals(userId) ? match.getUserA() : match.getUserB();
+        Long recipientId = match.getUserA().getId().equals(userId)
+                ? match.getUserB().getId() : match.getUserA().getId();
         var message = messages.saveAndFlush(Message.builder().match(match).sender(sender)
                 .content(request.content()).createdAt(clock.instant()).build());
+        events.publishEvent(new MessageCreated(matchId, message.getId(), recipientId));
         return MessageResponse.from(message);
     }
 
@@ -55,6 +64,36 @@ public class ChatService {
         return new MessagePageResponse(items, nextBefore);
     }
 
+    /**
+     * Pure PostgreSQL experimental read supporting forward catch-up (`after`, ascending IDs)
+     * while preserving backward (`before`, descending IDs) semantics unchanged.
+     */
+    @Transactional(readOnly = true)
+    public ExperimentalMessagePageResponse listExperimental(Long userId, Long matchId, int limit,
+                                                            Long before, Long after) {
+        if (before != null && after != null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
+                    "Cannot specify both before and after cursors");
+        }
+        if (limit < 1 || limit > 50 || (before != null && before < 1) || (after != null && after < 0)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Invalid limit or cursor");
+        }
+        requireUser(userId);
+        requireParticipant(matches.findById(matchId).orElseThrow(this::notFound), userId);
+        var page = PageRequest.of(0, limit + 1);
+        if (after != null) {
+            var rows = messages.findByMatchIdAndIdGreaterThanOrderByIdAsc(matchId, after, page);
+            var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
+            Long nextAfter = rows.size() > limit ? items.getLast().id() : null;
+            return new ExperimentalMessagePageResponse(items, null, nextAfter);
+        }
+        var rows = before == null ? messages.findByMatchIdOrderByIdDesc(matchId, page)
+                : messages.findByMatchIdAndIdLessThanOrderByIdDesc(matchId, before, page);
+        var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
+        Long nextBefore = rows.size() > limit ? items.getLast().id() : null;
+        return new ExperimentalMessagePageResponse(items, nextBefore, null);
+    }
+
     private void requireParticipant(Match match, Long userId) {
         if (!match.getUserA().getId().equals(userId) && !match.getUserB().getId().equals(userId)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "MATCH_FORBIDDEN", "Only match participants can access messages");
@@ -62,6 +101,11 @@ public class ChatService {
         if (match.getStatus() != MatchStatus.ACTIVE) {
             throw notFound();
         }
+    }
+
+    @Transactional(readOnly = true)
+    public void requireActiveUser(Long userId) {
+        requireUser(userId);
     }
 
     private void requireUser(Long userId) {

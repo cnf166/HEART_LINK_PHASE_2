@@ -44,5 +44,26 @@ class Issue9SseSendAdviceTest {
         assertEquals("483", Issue9Agent.SseSendAdvice.beforeSend(event));
     }
 
+    @Test
+    void correlatesChatMessageHintAndRecordsSendOutcomeSeparately() throws Exception {
+        Field output = Issue9AgentSink.class.getDeclaredField("sseOutput");
+        output.setAccessible(true);
+        output.set(null, temp.resolve("chat-emits.jsonl"));
+        var event = SseEmitter.event().id("901").name("message.created")
+                .data(Map.of("match_id", 42, "message_id", 901));
+
+        String token = Issue9Agent.SseSendAdvice.beforeSend(event);
+        assertEquals("chat:901", token);
+        Issue9Agent.SseSendAdvice.afterSend(token, null);
+        Issue9Agent.SseSendAdvice.afterSend("chat:902", new IOException("socket closed"));
+
+        String outputText = Files.readString(temp.resolve("chat-emits.jsonl"));
+        assertTrue(outputText.contains("\"type\":\"chat_hint_emit\""));
+        assertTrue(outputText.contains("\"message_id\":\"901\""));
+        assertTrue(outputText.contains("\"success\":true"));
+        assertTrue(outputText.contains("\"message_id\":\"902\""));
+        assertTrue(outputText.contains("\"success\":false"));
+    }
+
     private record MatchEvent(Long notificationId, Long matchId) { }
 }
