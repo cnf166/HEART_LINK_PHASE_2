@@ -21,6 +21,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import java.util.ArrayList;
+import java.util.UUID;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
@@ -79,6 +80,7 @@ class RateLimitApiTests {
         mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(jwtAuthFilter).build();
         jdbc.update("delete from refresh_tokens");
         jdbc.update("delete from notifications");
+        jdbc.update("delete from chat_idempotency_keys");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
         jdbc.update("delete from pair_likes");
@@ -178,12 +180,12 @@ class RateLimitApiTests {
             mvc.perform(post("/api/v1/matches/" + matchAB + "/messages")
                             .header("Authorization", auth(a))
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"msg-ab-" + i + "\"}"))
+                            .content("{\"content\":\"msg-ab-" + i + "\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                     .andExpect(status().isCreated());
             mvc.perform(post("/api/v1/matches/" + matchAC + "/messages")
                             .header("Authorization", auth(a))
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"msg-ac-" + i + "\"}"))
+                            .content("{\"content\":\"msg-ac-" + i + "\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                     .andExpect(status().isCreated());
         }
 
@@ -191,7 +193,7 @@ class RateLimitApiTests {
         mvc.perform(post("/api/v1/matches/" + matchAB + "/messages")
                         .header("Authorization", auth(a))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"blocked\"}"))
+                        .content("{\"content\":\"blocked\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.error.code").value("RATE_LIMIT_EXCEEDED"));
         assertThat(jdbc.queryForObject("select count(*) from messages", Long.class)).isEqualTo(6L);

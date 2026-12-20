@@ -28,6 +28,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.time.Clock;
+import java.util.UUID;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -154,7 +155,7 @@ class RateLimitInterceptorTests {
                     return mvc.perform(post("/api/v1/matches/" + matchId + "/messages")
                                     .header("Authorization", bearer(1L))
                                     .contentType(MediaType.APPLICATION_JSON)
-                                    .content("{\"content\":\"hello\"}"))
+                                    .content("{\"content\":\"hello\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                             .andReturn().getResponse().getStatus();
                 }));
             }
@@ -184,7 +185,7 @@ class RateLimitInterceptorTests {
         mvc.perform(post("/api/v1/matches/10/messages")
                         .header("Authorization", bearer(5L))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"after spam\"}"))
+                        .content("{\"content\":\"after spam\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.error.code").value("RATE_LIMIT_EXCEEDED"));
 
@@ -205,7 +206,7 @@ class RateLimitInterceptorTests {
             mvc.perform(post("/api/v1/matches/10/messages")
                             .header("Authorization", bearer(1L))
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"hi\"}"))
+                            .content("{\"content\":\"hi\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                     .andExpect(status().isCreated());
         }
 
@@ -267,7 +268,7 @@ class RateLimitInterceptorTests {
                                     .with(req -> { req.setRemoteAddr("127.0.0.1"); return req; })
                                     .header("Authorization", bearer(1L))
                                     .contentType(MediaType.APPLICATION_JSON)
-                                    .content("{\"content\":\"spam\"}"))
+                                    .content("{\"content\":\"spam\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                             .andReturn().getResponse().getStatus();
                     if (st == 429) rej++;
                 }
@@ -281,7 +282,7 @@ class RateLimitInterceptorTests {
                                     .with(req -> { req.setRemoteAddr("127.0.0.1"); return req; })
                                     .header("Authorization", bearer(2L))
                                     .contentType(MediaType.APPLICATION_JSON)
-                                    .content("{\"content\":\"ok\"}"))
+                                    .content("{\"content\":\"ok\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                             .andReturn().getResponse().getStatus();
                     if (st == 429) rej++;
                 }
@@ -298,7 +299,7 @@ class RateLimitInterceptorTests {
             mvc.perform(post("/api/v1/matches/10/messages")
                             .header("Authorization", bearer(7L))
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"hi\"}"))
+                            .content("{\"content\":\"hi\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                     .andExpect(status().isCreated());
         }
 
@@ -306,7 +307,7 @@ class RateLimitInterceptorTests {
         MvcResult rejected = mvc.perform(post("/api/v1/matches/10/messages")
                         .header("Authorization", bearer(7L))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"too soon\"}"))
+                        .content("{\"content\":\"too soon\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isTooManyRequests())
                 .andReturn();
 
@@ -317,7 +318,7 @@ class RateLimitInterceptorTests {
         mvc.perform(post("/api/v1/matches/10/messages")
                         .header("Authorization", bearer(7L))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"recovered\"}"))
+                        .content("{\"content\":\"recovered\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isCreated());
     }
 }
