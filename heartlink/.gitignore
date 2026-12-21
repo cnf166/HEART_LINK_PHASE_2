@@ -33,3 +33,4 @@ logs/
 # local benchmark
 benchmark/results/
 benchmark/.venv/
+__pycache__/

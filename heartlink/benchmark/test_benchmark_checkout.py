@@ -9,7 +9,7 @@ from pathlib import Path
 
 BENCHMARK = Path(__file__).resolve().parent
 REPO = BENCHMARK.parents[1]
-NOTEBOOK = BENCHMARK / "bench.ipynb"
+NOTEBOOK = BENCHMARK / "issue9_bench.ipynb"
 CONTROL_DRIVER = BENCHMARK / "measure_simulated_traffic.js"
 ISSUE9_DRIVER = BENCHMARK / "measure_issue9_fairness.js"
 PHASE_1_SHA = "b7fd0cb593838db99cea2e165a6b9513621dbe6f"
@@ -34,7 +34,7 @@ def active_notebook_checkout():
                 namespace = dict(re=re, subprocess=subprocess, Path=Path)
                 exec(compile(ast.Module(body=[statement], type_ignores=[]), str(NOTEBOOK), "exec"), namespace)
                 return namespace["checkout_benchmark"]
-    raise AssertionError("Active bench.ipynb does not define checkout_benchmark")
+    raise AssertionError("issue9_bench.ipynb does not define checkout_benchmark")
 
 
 class BenchmarkCheckoutTest(unittest.TestCase):
