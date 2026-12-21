@@ -10,25 +10,22 @@ import com.example.heartlink.repository.*;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.temporal.ChronoUnit;
-import java.util.concurrent.TimeUnit;
 
 @Service
 public class ChatService {
     private final MatchRepository matches;
     private final MessageRepository messages;
     private final UserRepository users;
-    private final ChatIdempotencyKeyRepository keys;
+    private final ChatSendKeys keys;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public ChatService(MatchRepository matches, MessageRepository messages, UserRepository users,
-                       ChatIdempotencyKeyRepository keys, ApplicationEventPublisher events, Clock clock) {
+                       ChatSendKeys keys, ApplicationEventPublisher events, Clock clock) {
         this.matches = matches;
         this.messages = messages;
         this.users = users;
@@ -47,9 +44,10 @@ public class ChatService {
         requireUser(userId);
         var match = matches.findByIdForMessage(matchId).orElseThrow(this::notFound);
         requireParticipant(match, userId);
-        // A key that already exists means this is a retry: replay the message it created instead of sending again.
-        if (keys.claim(userId, request.idempotencyKey(), clock.instant()) == 0) {
-            return replay(userId, matchId, request);
+        // A key sent in the last 2 minutes means this is a retry: replay the message it created instead of sending again.
+        var earlier = keys.claim(userId, request.idempotencyKey());
+        if (earlier.isPresent()) {
+            return replay(earlier.get(), matchId, request);
         }
         var sender = match.getUserA().getId().equals(userId) ? match.getUserA() : match.getUserB();
         Long recipientId = match.getUserA().getId().equals(userId)
@@ -61,13 +59,6 @@ public class ChatService {
         events.publishEvent(new ChatMessageCommitted(matchId, message.getId(), userId, recipientId));
         events.publishEvent(new MessageCreated(matchId, message.getId(), recipientId));
         return MessageResponse.from(message);
-    }
-
-    /** Deletes chat idempotency keys older than 24 hours. */
-    @Scheduled(fixedDelay = 1, timeUnit = TimeUnit.HOURS)
-    @Transactional
-    public void deleteExpiredKeys() {
-        keys.deleteCreatedBefore(clock.instant().minus(Duration.ofHours(24)));
     }
 
     @Transactional(readOnly = true)
@@ -119,8 +110,8 @@ public class ChatService {
         return new MessagePageResponse(items, nextBefore);
     }
 
-    private MessageResponse replay(Long userId, Long matchId, SendMessageRequest request) {
-        return keys.findMessageId(userId, request.idempotencyKey()).flatMap(messages::findById)
+    private MessageResponse replay(Long messageId, Long matchId, SendMessageRequest request) {
+        return messages.findById(messageId)
                 .filter(m -> m.getMatch().getId().equals(matchId) && m.getContent().equals(request.content()))
                 .map(MessageResponse::from)
                 .orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_CONFLICT",
