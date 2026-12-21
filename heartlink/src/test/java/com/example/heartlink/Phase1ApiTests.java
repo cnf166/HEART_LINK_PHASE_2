@@ -280,6 +280,21 @@ class Phase1ApiTests {
     }
 
     @Test
+    void likeIsMarkedSwipedBackWhicheverSwipeComesFirst() throws Exception {
+        Long d = user("d");
+        swipes.swipe(b, new SwipeRequest(a, "like"));
+        swipes.swipe(a, new SwipeRequest(b, "pass"));
+        swipes.swipe(a, new SwipeRequest(c, "pass"));
+        swipes.swipe(c, new SwipeRequest(a, "like"));
+        swipes.swipe(d, new SwipeRequest(a, "like"));
+        assertThat(jdbc.queryForList("select swiper_id from swipes where target_id = ? and action = 'LIKE' and swiped_back",
+                Long.class, a)).containsExactlyInAnyOrder(b, c);
+        mvc.perform(get("/api/v1/recommendations").header("Authorization", auth(a)))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(d.intValue()));
+    }
+
+    @Test
     void recommendationsPageByCursorAndKeepLikers() throws Exception {
         Long d = user("d");
         mvc.perform(get("/api/v1/recommendations?limit=2").header("Authorization", auth(a)))

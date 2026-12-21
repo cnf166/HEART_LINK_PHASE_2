@@ -25,10 +25,13 @@ public interface UserRepository extends JpaRepository<User, Long> {
     List<User> findRecommendations(@Param("userId") Long userId, @Param("after") long after, Pageable pageable);
 
     /** Users who liked {@code userId} and whom {@code userId} has not swiped, oldest like first. */
+    // swipedBack = false walks only unanswered likes (ix_swipes_pending_likes) instead of skipping answered ones on
+    // every call; not exists still drops a like whose answer committed concurrently and left the flag unset
     @Query("""
             select s.swiper from Swipe s
             where s.target.id = :userId
               and s.action = com.example.heartlink.entity.SwipeAction.LIKE
+              and s.swipedBack = false
               and not exists (select m.id from Swipe m
                               where m.swiper.id = :userId and m.target = s.swiper)
             order by s.createdAt, s.swiper.id
