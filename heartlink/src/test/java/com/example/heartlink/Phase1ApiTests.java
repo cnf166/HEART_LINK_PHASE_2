@@ -1,8 +1,11 @@
 package com.example.heartlink;
 
+import com.example.heartlink.chat.ChatService;
+import com.example.heartlink.chat.dto.SendMessageRequest;
 import com.example.heartlink.common.error.ApiException;
 import com.example.heartlink.common.security.JwtAuthFilter;
 import com.example.heartlink.common.security.JwtService;
+import com.example.heartlink.match.MatchService;
 import com.example.heartlink.entity.User;
 import com.example.heartlink.repository.UserRepository;
 import com.example.heartlink.swipe.SwipeService;
@@ -20,6 +23,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import java.util.concurrent.CyclicBarrier;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -42,6 +46,8 @@ class Phase1ApiTests {
     @Autowired JwtService jwt;
     @Autowired UserRepository users;
     @Autowired SwipeService swipes;
+    @Autowired ChatService chat;
+    @Autowired MatchService matchService;
     @Autowired JdbcTemplate jdbc;
     MockMvc mvc;
     Long a;
@@ -53,6 +59,7 @@ class Phase1ApiTests {
         mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(filter).build();
         jdbc.update("delete from refresh_tokens");
         jdbc.update("delete from notifications");
+        jdbc.update("delete from chat_idempotency_keys");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
         jdbc.update("delete from pair_likes");
@@ -78,13 +85,13 @@ class Phase1ApiTests {
         mvc.perform(get(path).header("Authorization", auth(a)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
         mvc.perform(post(path).header("Authorization", auth(a)).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"Chào bạn!\"}"))
+                        .content("{\"content\":\"Chào bạn!\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.sender_id").value(a.intValue()))
                 .andExpect(jsonPath("$.content").value("Chào bạn!"))
                 .andExpect(jsonPath("$.created_at").isString());
         Long firstId = jdbc.queryForObject("select min(id) from messages", Long.class);
         mvc.perform(post(path).header("Authorization", auth(b)).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"Rất vui được làm quen\"}"))
+                        .content("{\"content\":\"Rất vui được làm quen\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.sender_id").value(b.intValue()));
         Long latestId = jdbc.queryForObject("select max(id) from messages", Long.class);
         mvc.perform(get(path + "?limit=1").header("Authorization", auth(a)))
@@ -101,13 +108,13 @@ class Phase1ApiTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
         mvc.perform(get(path).header("Authorization", auth(c))).andExpect(status().isForbidden());
         mvc.perform(post(path).header("Authorization", auth(c)).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"not allowed\"}"))
+                        .content("{\"content\":\"not allowed\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isForbidden());
         mvc.perform(delete("/api/v1/matches/" + matchId).header("Authorization", auth(a)))
                 .andExpect(status().isNoContent());
         mvc.perform(get(path).header("Authorization", auth(b))).andExpect(status().isNotFound());
         mvc.perform(post(path).header("Authorization", auth(a)).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"too late\"}"))
+                        .content("{\"content\":\"too late\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isNotFound());
         assertThat(count("messages")).isEqualTo(2);
     }
@@ -118,10 +125,11 @@ class Phase1ApiTests {
         Long matchId = swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
         String path = "/api/v1/matches/" + matchId + "/messages";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
-        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"hi\"}"))
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"hi\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isUnauthorized());
         for (String body : new String[]{"{}", "null", "{", "{\"content\":null}",
-                "{\"content\":\"   \"}", "{\"content\":\"" + "x".repeat(2001) + "\"}"}) {
+                "{\"content\":\"   \"}", "{\"content\":\"" + "x".repeat(2001) + "\"}",
+                "{\"content\":\"hi\"}", "{\"content\":\"hi\",\"idempotency_key\":\"not-a-uuid\"}"}) {
             mvc.perform(post(path).header("Authorization", auth(a)).contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
         }
@@ -132,9 +140,128 @@ class Phase1ApiTests {
         mvc.perform(get("/api/v1/matches/9223372036854775807/messages").header("Authorization", auth(a)))
                 .andExpect(status().isNotFound());
         mvc.perform(post(path).header("Authorization", auth(a)).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"" + "x".repeat(2000) + "\"}"))
+                        .content("{\"content\":\"" + "x".repeat(2000) + "\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isCreated());
         assertThat(count("messages")).isEqualTo(1);
+    }
+
+    @Test
+    void chatRetryReplaysOriginalMessageAndRejectsReusedKey() throws Exception {
+        swipes.swipe(a, new SwipeRequest(b, "like"));
+        Long matchId = swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
+        swipes.swipe(a, new SwipeRequest(c, "like"));
+        Long otherMatch = swipes.swipe(c, new SwipeRequest(a, "like")).match().id();
+        UUID key = UUID.randomUUID();
+        String path = "/api/v1/matches/" + matchId + "/messages";
+        String body = "{\"content\":\"hi\",\"idempotency_key\":\"" + key + "\"}";
+        String first = mvc.perform(post(path).header("Authorization", auth(a)).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        mvc.perform(post(path).header("Authorization", auth(a)).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andExpect(content().json(first, true));
+        mvc.perform(post(path).header("Authorization", auth(a)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"changed\",\"idempotency_key\":\"" + key + "\"}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("IDEMPOTENCY_KEY_CONFLICT"));
+        mvc.perform(post("/api/v1/matches/" + otherMatch + "/messages").header("Authorization", auth(a))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict());
+        assertThat(count("messages")).isEqualTo(1);
+        // Keys are per user: the other participant may use the same key for a new message.
+        mvc.perform(post(path).header("Authorization", auth(b)).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.sender_id").value(b.intValue()));
+        assertThat(count("messages")).isEqualTo(2);
+        mvc.perform(delete("/api/v1/matches/" + matchId).header("Authorization", auth(a)))
+                .andExpect(status().isNoContent());
+        mvc.perform(post(path).header("Authorization", auth(a)).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void concurrentSendsWithSameKeyCreateOneMessage() throws Exception {
+        swipes.swipe(a, new SwipeRequest(b, "like"));
+        Long matchId = swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
+        var request = new SendMessageRequest("hi", UUID.randomUUID());
+        int threads = 8;
+        var gate = new CyclicBarrier(threads);
+        try (var pool = Executors.newFixedThreadPool(threads)) {
+            var results = new java.util.ArrayList<java.util.concurrent.Future<Long>>();
+            for (int i = 0; i < threads; i++) {
+                results.add(pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return chat.send(a, matchId, request).id(); }));
+            }
+            var ids = new java.util.HashSet<Long>();
+            for (var r : results) ids.add(r.get(30, TimeUnit.SECONDS));
+            assertThat(ids).hasSize(1);
+        }
+        assertThat(count("messages")).isEqualTo(1);
+        assertThat(count("chat_idempotency_keys")).isEqualTo(1);
+    }
+
+    @Test
+    void sendRacingUnmatchEitherCommitsBeforeItOrLeavesNothing() throws Exception {
+        var others = java.util.stream.IntStream.range(0, 20).mapToObj(i -> user("u" + i)).toList();
+        var matchIds = new java.util.ArrayList<Long>();
+        for (Long other : others) {
+            swipes.swipe(a, new SwipeRequest(other, "like"));
+            matchIds.add(swipes.swipe(other, new SwipeRequest(a, "like")).match().id());
+        }
+        var requests = others.stream().map(o -> new SendMessageRequest("hi", UUID.randomUUID())).toList();
+        var gate = new CyclicBarrier(others.size() * 2);
+        var sent = new java.util.ArrayList<java.util.concurrent.Future<Boolean>>();
+        var cancelled = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+        try (var pool = Executors.newFixedThreadPool(others.size() * 2)) {
+            for (int i = 0; i < others.size(); i++) {
+                Long other = others.get(i), matchId = matchIds.get(i);
+                var request = requests.get(i);
+                sent.add(pool.submit(() -> {
+                    gate.await(5, TimeUnit.SECONDS);
+                    try { chat.send(a, matchId, request); return true; }
+                    catch (ApiException e) { assertThat(e.getCode()).isEqualTo("MATCH_NOT_FOUND"); return false; }
+                }));
+                cancelled.add(pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); matchService.cancel(other, matchId); return null; }));
+            }
+            for (var f : cancelled) f.get(30, TimeUnit.SECONDS);
+        }
+        long committed = 0;
+        for (var f : sent) committed += f.get(30, TimeUnit.SECONDS) ? 1 : 0;
+        // Each send either committed with its key before the unmatch or left neither a message nor a key.
+        assertThat(count("messages")).isEqualTo(committed);
+        assertThat(count("chat_idempotency_keys")).isEqualTo(committed);
+        assertThat(jdbc.queryForObject("select count(*) from matches where status = 'ACTIVE'", Long.class)).isZero();
+        for (int i = 0; i < others.size(); i++) {
+            Long matchId = matchIds.get(i);
+            var request = requests.get(i);
+            assertThatThrownBy(() -> chat.send(a, matchId, request)).isInstanceOf(ApiException.class)
+                    .extracting(e -> ((ApiException) e).getCode()).isEqualTo("MATCH_NOT_FOUND");
+        }
+    }
+
+    @Test
+    void failedSendLeavesNoKeySoRetryCanSend() {
+        swipes.swipe(a, new SwipeRequest(b, "like"));
+        Long matchId = swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
+        var request = new SendMessageRequest("hi", UUID.randomUUID());
+        jdbc.execute("alter table messages add constraint test_reject_message check (id < 0)");
+        try {
+            assertThatThrownBy(() -> chat.send(a, matchId, request))
+                    .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+            assertThat(count("chat_idempotency_keys")).isZero();
+        } finally {
+            jdbc.execute("alter table messages drop constraint test_reject_message");
+        }
+        chat.send(a, matchId, request);
+        assertThat(count("messages")).isEqualTo(1);
+    }
+
+    @Test
+    void expiredKeysAreDeletedAndRecentOnesKept() {
+        swipes.swipe(a, new SwipeRequest(b, "like"));
+        Long matchId = swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
+        UUID old = UUID.randomUUID();
+        chat.send(a, matchId, new SendMessageRequest("old", old));
+        chat.send(a, matchId, new SendMessageRequest("recent", UUID.randomUUID()));
+        jdbc.update("update chat_idempotency_keys set created_at = now() - interval '25 hours' where idempotency_key = ?", old);
+        chat.deleteExpiredKeys();
+        assertThat(jdbc.queryForList("select idempotency_key from chat_idempotency_keys", UUID.class))
+                .hasSize(1).doesNotContain(old);
     }
 
     @Test

@@ -9,7 +9,7 @@ POST /api/v1/matches/42/messages
 Authorization: Bearer <access_token>
 Content-Type: application/json
 
-{ "content": "Chào bạn!" }
+{ "content": "Chào bạn!", "idempotency_key": "3f2b8c1e-5d4a-4e9b-9c7f-1a2b3c4d5e6f" }
 ```
 
 Response `201`:
@@ -24,6 +24,8 @@ Response `201`:
 ```
 
 Nội dung không được rỗng hoặc chỉ chứa khoảng trắng, tối đa 2.000 ký tự Java. Backend lấy người gửi từ JWT. Gửi tin giữ khoá bản ghi match đến lúc transaction kết thúc; unmatch dùng cùng bản ghi nên phải chờ thao tác gửi hoàn tất hoặc ngược lại. Nếu unmatch hoàn tất trước, request gửi sau sẽ bị từ chối.
+
+`idempotency_key` là UUID ngẫu nhiên (v4, ví dụ `crypto.randomUUID()`) do client tạo mới cho mỗi tin và dùng lại khi gửi lại chính tin đó, bắt buộc. Backend lưu nó trong bảng `chat_idempotency_keys` (theo người gửi) cùng transaction với tin nhắn. Trong ít nhất 24 giờ, gửi lại cùng key và cùng nội dung, cùng match trả `201` với đúng tin đã lưu, không tạo tin mới. Cùng key nhưng khác nội dung hoặc khác match trả `409 IDEMPOTENCY_KEY_CONFLICT`. Key cũ hơn 24 giờ bị xoá mỗi giờ.
 
 ## Đọc lịch sử
 
@@ -66,7 +68,7 @@ Accept: text/event-stream
 
 Cả các API đọc/gửi và stream đều yêu cầu JWT và người dùng tồn tại. Người ngoài match nhận `403 MATCH_FORBIDDEN`; thành viên của match đã huỷ hoặc match không tồn tại nhận `404 MATCH_NOT_FOUND`. Huỷ match giữ lịch sử trong DB nhưng chặn gửi/đọc mới. Request đọc đã được chấp nhận trước khi unmatch có thể vẫn hoàn tất.
 
-Chưa có đọc/đã xem, sửa/xoá tin hoặc gửi ảnh. Gửi lại POST tạo một tin nhắn mới; chưa có idempotency key. Client hiển thị nội dung dưới dạng text, không render thành HTML.
+Chưa có đọc/đã xem, sửa/xoá tin hoặc gửi ảnh. Client hiển thị nội dung dưới dạng text, không render thành HTML.
 
 ## Kiểm tra
 
@@ -78,4 +80,4 @@ HEARTLINK_DB_TESTS=true ./mvnw -Dtest=Phase1ApiTests test
 docker compose -f docker-compose.test.yml stop
 ```
 
-Các ca chat kiểm tra JWT, nội dung và phân trang, lưu tin hai chiều, chặn người ngoài/cursor chéo match, và giữ dữ liệu nhưng chặn truy cập sau unmatch.
+Các ca chat kiểm tra JWT, nội dung và phân trang, lưu tin hai chiều, chặn người ngoài/cursor chéo match, giữ dữ liệu nhưng chặn truy cập sau unmatch, và gửi lại theo `idempotency_key` (trả lại tin gốc, xung đột, gửi đồng thời, rollback, xoá key hết hạn).

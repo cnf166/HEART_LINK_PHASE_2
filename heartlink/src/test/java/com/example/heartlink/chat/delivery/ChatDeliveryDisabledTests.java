@@ -48,6 +48,7 @@ class ChatDeliveryDisabledTests {
         mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(filter).build();
         jdbc.update("delete from refresh_tokens");
         jdbc.update("delete from notifications");
+        jdbc.update("delete from chat_idempotency_keys");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
         jdbc.update("delete from pair_likes");

@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -83,6 +84,7 @@ class ChatDeliverySseIntegrationTests {
         registry.shutdown();
         jdbc.update("delete from refresh_tokens");
         jdbc.update("delete from notifications");
+        jdbc.update("delete from chat_idempotency_keys");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
         jdbc.update("delete from pair_likes");
@@ -120,7 +122,7 @@ class ChatDeliverySseIntegrationTests {
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
         try {
             tx.executeWithoutResult(status -> {
-                chatService.send(userA, matchId, new SendMessageRequest("rolled-back-secret"));
+                chatService.send(userA, matchId, new SendMessageRequest("rolled-back-secret", UUID.randomUUID()));
                 status.setRollbackOnly();
             });
         } catch (RuntimeException ignored) {
@@ -128,9 +130,15 @@ class ChatDeliverySseIntegrationTests {
         }
 
         // Send a committed message on match 1 -> both sender's 2nd device AND recipient receive pure hint
-        HttpResponse<String> sent = sendMessage(userA, matchId, "top-secret-chat-body");
+        UUID key1 = UUID.randomUUID();
+        HttpResponse<String> sent = sendMessage(userA, matchId, "top-secret-chat-body", key1);
         assertThat(sent.statusCode()).isEqualTo(201);
         long committedId = JSON.readTree(sent.body()).get("id").asLong();
+
+        // Idempotent retry with the same key replays 201 and must NOT emit a duplicate SSE hint
+        HttpResponse<String> replay = sendMessage(userA, matchId, "top-secret-chat-body", key1);
+        assertThat(replay.statusCode()).isEqualTo(201);
+        assertThat(JSON.readTree(replay.body()).get("id").asLong()).isEqualTo(committedId);
 
         SseEvent senderEvent = senderDev2.readEvent(5000);
         SseEvent recipientEvent = recipient.readEvent(5000);
@@ -391,11 +399,17 @@ class ChatDeliverySseIntegrationTests {
     }
 
     private HttpResponse<String> sendMessage(Long senderId, Long matchId, String content) throws Exception {
+        return sendMessage(senderId, matchId, content, UUID.randomUUID());
+    }
+
+    private HttpResponse<String> sendMessage(Long senderId, Long matchId, String content, UUID idempotencyKey)
+            throws Exception {
         return http.send(
                 HttpRequest.newBuilder(uri("/api/v1/matches/" + matchId + "/messages"))
                         .header("Authorization", "Bearer " + jwt.issue(senderId))
                         .header("Content-Type", "application/json")
-                        .POST(HttpRequest.BodyPublishers.ofString("{\"content\":\"" + content + "\"}"))
+                        .POST(HttpRequest.BodyPublishers.ofString(
+                                "{\"content\":\"" + content + "\",\"idempotency_key\":\"" + idempotencyKey + "\"}"))
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
     }

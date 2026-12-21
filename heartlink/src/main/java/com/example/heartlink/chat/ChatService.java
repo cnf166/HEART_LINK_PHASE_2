@@ -10,23 +10,29 @@ import com.example.heartlink.repository.*;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.temporal.ChronoUnit;
+import java.util.concurrent.TimeUnit;
 
 @Service
 public class ChatService {
     private final MatchRepository matches;
     private final MessageRepository messages;
     private final UserRepository users;
+    private final ChatIdempotencyKeyRepository keys;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public ChatService(MatchRepository matches, MessageRepository messages, UserRepository users,
-                       ApplicationEventPublisher events, Clock clock) {
+                       ChatIdempotencyKeyRepository keys, ApplicationEventPublisher events, Clock clock) {
         this.matches = matches;
         this.messages = messages;
         this.users = users;
+        this.keys = keys;
         this.events = events;
         this.clock = clock;
     }
@@ -34,20 +40,34 @@ public class ChatService {
     @Transactional
     public MessageResponse send(Long userId, Long matchId, SendMessageRequest request) {
         if (request == null || request.content() == null || request.content().isBlank()
-                || request.content().length() > 2000) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Content must contain 1-2000 characters");
+                || request.content().length() > 2000 || request.idempotencyKey() == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
+                    "Content must contain 1-2000 characters and idempotency_key is required");
         }
         requireUser(userId);
         var match = matches.findByIdForMessage(matchId).orElseThrow(this::notFound);
         requireParticipant(match, userId);
+        // A key that already exists means this is a retry: replay the message it created instead of sending again.
+        if (keys.claim(userId, request.idempotencyKey(), clock.instant()) == 0) {
+            return replay(userId, matchId, request);
+        }
         var sender = match.getUserA().getId().equals(userId) ? match.getUserA() : match.getUserB();
         Long recipientId = match.getUserA().getId().equals(userId)
                 ? match.getUserB().getId() : match.getUserA().getId();
+        // PostgreSQL keeps microseconds; truncating makes this response equal to a later replay or history read.
         var message = messages.saveAndFlush(Message.builder().match(match).sender(sender)
-                .content(request.content()).createdAt(clock.instant()).build());
+                .content(request.content()).createdAt(clock.instant().truncatedTo(ChronoUnit.MICROS)).build());
+        keys.attach(userId, request.idempotencyKey(), message.getId());
         events.publishEvent(new ChatMessageCommitted(matchId, message.getId(), userId, recipientId));
         events.publishEvent(new MessageCreated(matchId, message.getId(), recipientId));
         return MessageResponse.from(message);
+    }
+
+    /** Deletes chat idempotency keys older than 24 hours. */
+    @Scheduled(fixedDelay = 1, timeUnit = TimeUnit.HOURS)
+    @Transactional
+    public void deleteExpiredKeys() {
+        keys.deleteCreatedBefore(clock.instant().minus(Duration.ofHours(24)));
     }
 
     @Transactional(readOnly = true)
@@ -97,6 +117,14 @@ public class ChatService {
         var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
         Long nextBefore = rows.size() > limit ? items.getLast().id() : null;
         return new MessagePageResponse(items, nextBefore);
+    }
+
+    private MessageResponse replay(Long userId, Long matchId, SendMessageRequest request) {
+        return keys.findMessageId(userId, request.idempotencyKey()).flatMap(messages::findById)
+                .filter(m -> m.getMatch().getId().equals(matchId) && m.getContent().equals(request.content()))
+                .map(MessageResponse::from)
+                .orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_CONFLICT",
+                        "idempotency_key was already used for a different message"));
     }
 
     private void requireParticipant(Match match, Long userId) {

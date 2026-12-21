@@ -22,6 +22,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -73,7 +74,7 @@ class RateLimitDisabledWebTests {
             mvc.perform(post("/api/v1/matches/10/messages")
                             .header("Authorization", auth)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"hi\"}"))
+                            .content("{\"content\":\"hi\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                     .andExpect(status().isCreated());
         }
     }

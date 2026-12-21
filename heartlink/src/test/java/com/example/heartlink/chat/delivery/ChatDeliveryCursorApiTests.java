@@ -22,6 +22,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
@@ -62,6 +63,7 @@ class ChatDeliveryCursorApiTests {
         mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(filter).build();
         jdbc.update("delete from refresh_tokens");
         jdbc.update("delete from notifications");
+        jdbc.update("delete from chat_idempotency_keys");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
         jdbc.update("delete from pair_likes");
@@ -91,7 +93,7 @@ class ChatDeliveryCursorApiTests {
             String body = mvc.perform(post(path)
                             .header("Authorization", auth(i % 2 == 1 ? userA : userB))
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"msg-" + i + "\"}"))
+                            .content("{\"content\":\"msg-" + i + "\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                     .andExpect(status().isCreated())
                     .andReturn().getResponse().getContentAsString();
             committedIds.add(JSON.readTree(body).get("id").asLong());
@@ -135,7 +137,7 @@ class ChatDeliveryCursorApiTests {
             String body = mvc.perform(post(path)
                             .header("Authorization", auth(userA))
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"m-" + i + "\"}"))
+                            .content("{\"content\":\"m-" + i + "\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
                     .andExpect(status().isCreated())
                     .andReturn().getResponse().getContentAsString();
             ids.add(JSON.readTree(body).get("id").asLong());
