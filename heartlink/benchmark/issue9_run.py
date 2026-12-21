@@ -58,7 +58,7 @@ def _jsonl(path):
 def _source_digest(repository_root):
     root = Path(repository_root)
     paths = [
-        "heartlink/benchmark/bench.ipynb",
+        "heartlink/benchmark/issue9_bench.ipynb",
         "heartlink/benchmark/measure_simulated_traffic.js",
         "heartlink/benchmark/measure_issue9_fairness.js",
         "heartlink/benchmark/issue9_workload.py",

@@ -17,9 +17,9 @@ This design implements the approved measurement methodology in [the Issue #9 run
 
 ### 2.1 Active benchmark
 
-`heartlink/benchmark/bench.ipynb` owns environment setup, application checkout, dataset preparation, workload orchestration, result collection, and reporting. It currently drives `measure_simulated_traffic.js`, which models multiple recurring operations per simulated session. It starts notification SSE streams, but does not parse notification events. The current driver does not expose the approved S6 chat-share sweep, matched per-operation rates, or a complete scheduled/started/dropped request lifecycle.
+`heartlink/benchmark/issue9_bench.ipynb` owns environment setup, application checkout, dataset preparation, workload orchestration, result collection, and reporting. It currently drives `measure_simulated_traffic.js`, which models multiple recurring operations per simulated session. It starts notification SSE streams, but does not parse notification events. The current driver does not expose the approved S6 chat-share sweep, matched per-operation rates, or a complete scheduled/started/dropped request lifecycle.
 
-The checkout test at `heartlink/benchmark/test_benchmark_checkout.py` points to `heartlink_kaggle_bench.ipynb`, which is absent from the active benchmark directory. It therefore tests the wrong active source. The repaired test should target the active checkout helper in `bench.ipynb`; a separate historical-integrity check should load the notebook blob directly from the pinned historical commit. It must not copy that notebook into the active tree or relabel the current workload as historical S1–S7.
+The checkout test at `heartlink/benchmark/test_benchmark_checkout.py` points to `heartlink_kaggle_bench.ipynb`, which is absent from the active benchmark directory. It therefore tests the wrong active source. The repaired test should target the active checkout helper in `issue9_bench.ipynb`; a separate historical-integrity check should load the notebook blob directly from the pinned historical commit. It must not copy that notebook into the active tree or relabel the current workload as historical S1–S7.
 
 ### 2.2 Historical S6 anchor
 
@@ -41,7 +41,7 @@ Swipe/match transactions write notification records. After commit, the notificat
 
 ```mermaid
 flowchart LR
-  H[bench.ipynb orchestration] --> A[Historical S6 anchor]
+  H[issue9_bench.ipynb orchestration] --> A[Historical S6 anchor]
   A --> P[issue9_workload.py planner]
   P --> J[plan.json + run metadata]
   J --> K[measure_issue9_fairness.js]
@@ -169,7 +169,7 @@ No files in this section are created or changed by this design task.
 
 | Path | Planned responsibility |
 |---|---|
-| `heartlink/benchmark/bench.ipynb` | Orchestrate historical anchor recovery/run, prepare dataset, invoke planner and driver, run monitoring, collect immutable run bundles, calculate summaries. Keep current session workload path unchanged. |
+| `heartlink/benchmark/issue9_bench.ipynb` | Orchestrate historical anchor recovery/run, prepare dataset, invoke planner and driver, run monitoring, collect immutable run bundles, calculate summaries. Keep current session workload path unchanged. |
 | `heartlink/benchmark/issue9_workload.py` | Pure planner: validate anchor evidence; derive rates and proportions; deterministic integer apportionment; emit JSON configuration and metadata. No HTTP or database access. |
 | `heartlink/benchmark/measure_issue9_fairness.js` | k6 open-model adapter with per-operation scenarios, stable request IDs, request lifecycle accounting, operation-specific latency/status metrics, and optional secondarily labeled concurrency control. Do not edit `measure_simulated_traffic.js`. |
 | `heartlink/benchmark/issue9_monitor.py` | Independent read-only PostgreSQL/process/host sampler with stated intervals, monotonic timing, missed-sample/error reporting, and structured output. |
