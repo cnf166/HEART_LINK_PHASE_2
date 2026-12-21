@@ -12,7 +12,7 @@
 # - Results: one zip per run, `results/<time>-<ref>-<label>.zip`, and one report per execution, `results/report-<time>-<label>.md`,
 #   rewritten after every run.
 
-import os, sys, json, time, random, shutil, threading, asyncio
+import os, sys, json, time, random, shutil, threading, asyncio, urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # runpy (stress_bench.ipynb) does not put this folder on the path
@@ -34,6 +34,7 @@ CFG = dict(
     N_USERS=50_000,
     DURATION=30, WARMUP=5,                                      # seconds per load level (warm-up excluded from results)
     S1_LEVELS=[0, 100, 1000, 5000, 10000, 20000], S1_PROBES=16, S1_CONC=8,
+    S1_INCOMING=[100, 1000, 5000], S1_ANSWERED=[0, 50, 90],
     S2_CONC=[1, 4, 16, 32, 64],
     S3_PAIRS=1000, S3_DUP=300, S3_STAR=150, S3_REPEATS=3,
     S4_CONC=32, S4_ZIPF=1.2, S4_HOT_K=10,
@@ -44,6 +45,7 @@ CFG = dict(
 )
 if QUICK:
     CFG.update(N_USERS=3000, DURATION=4, WARMUP=1, S1_LEVELS=[0, 100, 500], S1_PROBES=4, S1_CONC=4,
+               S1_INCOMING=[100, 500], S1_ANSWERED=[0, 90],
                S2_CONC=[1, 8], S3_PAIRS=60, S3_DUP=20, S3_STAR=30, S3_REPEATS=1,
                S4_CONC=8, S5_CONNS=[20, 100], S5_PAIRS=10, S5_RATE=10, S6_CONC=[4],
                S7_MATCHES=60, S7_CONC=8, S7_HIST=[0, 500], S7_POLLERS=[20, 60], S7_POLL_S=1.0, S7_CANCEL=20)
@@ -234,7 +236,7 @@ def smoke():
 # swiped exactly 1…H. This is the realistic and the worst case.
 
 def seed():
-    global L, T_MAX, S1_LEVELS, S1_PROBES
+    global L, T_MAX, S1_LEVELS, S1_PROBES, S1_LIKES
     N = CFG["N_USERS"]
     def rng_ids(a, b): return (int(a * N) + 1, int(b * N))
     L = dict(targets=rng_ids(0.0, 0.4), pool=rng_ids(0.4, 0.6), s3=rng_ids(0.6, 0.8), s1=rng_ids(0.8, 0.9), s5=rng_ids(0.9, 1.0))
@@ -258,6 +260,30 @@ def seed():
         if H > 0:
             db('''INSERT INTO swipes(swiper_id,target_id,action,created_at)
                   SELECT p, t, 'PASS', now() FROM unnest(%s::bigint[]) p CROSS JOIN generate_series(1,%s) t''', (ids, H))
+    # incoming-likes probes: users 1…I swiped the probe, even ids LIKE and odd PASS, oldest first by id; the probe has
+    # passed on its oldest A% of likers, which findLikers must skip before it reaches an unanswered one
+    S1_LIKES = {}
+    base += len(S1_LEVELS) * CFG["S1_PROBES"]
+    for I in [i for i in CFG["S1_INCOMING"] if i <= T_MAX]:
+        for A in CFG["S1_ANSWERED"]:
+            ids = list(range(base, base + CFG["S1_PROBES"])); base += CFG["S1_PROBES"]
+            assert ids[-1] <= L["s1"][1], "S1 id range too small"
+            S1_LIKES[(I, A)] = ids
+    # one insert in random order, so each probe's incoming swipes are spread over the heap as with real traffic
+    # instead of packed on a few pages, which would make filtering out PASS rows nearly free
+    probes = [p for ids in S1_LIKES.values() for p in ids]
+    counts = [I for (I, _), ids in S1_LIKES.items() for _ in ids]
+    if probes:
+        db('''SELECT setseed(0.42);
+              INSERT INTO swipes(swiper_id,target_id,action,created_at)
+              SELECT t, x.p, CASE WHEN t %% 2 = 0 THEN 'LIKE' ELSE 'PASS' END, now() - make_interval(secs => x.i - t)
+              FROM unnest(%s::bigint[], %s::int[]) AS x(p, i) CROSS JOIN LATERAL generate_series(1, x.i) t
+              ORDER BY random()''', (probes, counts))
+    for (I, A), ids in S1_LIKES.items():
+        answered = I // 2 * A // 100
+        if answered:
+            db('''INSERT INTO swipes(swiper_id,target_id,action,created_at)
+                  SELECT p, 2 * k, 'PASS', now() FROM unnest(%s::bigint[]) p CROSS JOIN generate_series(1,%s) k''', (ids, answered))
     db("ANALYZE")
     print("users, swipes:", db("select (select count(*) from users), (select count(*) from swipes)", fetch=True)[0])
 
@@ -270,35 +296,74 @@ def seed():
     print(f"Warm-up done: {len(_w)} requests, not counted.")
     db("DELETE FROM swipes WHERE swiper_id BETWEEN %s AND %s", L["s5"])
 
-# ## S1 – recommendation cost by swipe history
-# 16 probe users per level H, each has passed on ids 1…H. Measures `GET /recommendations?limit=20` at 8 clients, plus
-# `EXPLAIN (ANALYZE, BUFFERS)` of the SQL behind `findRecommendations` (execution time, blocks read).
-# If p95 and `db_exec_ms` grow about linearly with H, recommendation cost depends on history size.
+# ## S1 – recommendation cost by swipe history and incoming likes
+# - History: 16 probe users per level H, each has passed on ids 1…H; measured from the start and with the cursor
+#   `after=H` a client would hold after paging that far (#27), which servers without it ignore.
+# - Incoming likes: 16 probe users per level (I, A), each swiped by I users (half LIKE) and having passed on A% of its likers.
+# Measures `GET /recommendations?limit=20` at 8 clients, plus `EXPLAIN (ANALYZE, BUFFERS)` of the SQL behind
+# `findRecommendations` (`db_*`) and `findLikers` (`likers_*`): execution time and blocks read; plans go to `plan_S1_*.json`.
+# If p95 and the SQL time grow about linearly with H or I, recommendation cost depends on it.
+# The incoming levels run again with the partial index `ix_swipes_target_like` for findLikers (#27), dropped afterwards
+# so later scenarios keep the app's schema.
 
-EXPLAIN_SQL = '''EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+RECO_SQL = '''EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
 select u.* from users u
-where u.id <> %s and not exists (select 1 from swipes s where s.swiper_id = %s and s.target_id = u.id)
+where u.id > %s and u.id <> %s and not exists (select 1 from swipes s where s.swiper_id = %s and s.target_id = u.id)
 order by u.id limit 20'''
 
-def explain_probe(uid, reps=5):
+# findLikers (Phase 2); on commits without it this still measures the query on the same data
+LIKERS_SQL = '''EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+select u.* from swipes s join users u on u.id = s.swiper_id
+where s.target_id = %s and s.action = 'LIKE'
+  and not exists (select 1 from swipes m where m.swiper_id = %s and m.target_id = s.swiper_id)
+order by s.created_at, s.swiper_id limit 20'''
+
+def explain_probe(sql, params, plan_file, reps=5):
+    # median execution time and blocks (hit + read) over reps; the first plan is saved
     ex, hits = [], []
-    for _ in range(reps):
-        x = db(EXPLAIN_SQL, (uid, uid), fetch=True)[0][0]
+    for k in range(reps):
+        x = db(sql, params, fetch=True)[0][0]
         x = json.loads(x) if isinstance(x, str) else x
+        if k == 0: (WORK / plan_file).write_text(json.dumps(x, indent=1))
         ex.append(x[0]["Execution Time"])
         p = x[0]["Plan"]; hits.append(p.get("Shared Hit Blocks", 0) + p.get("Shared Read Blocks", 0))
     return float(np.median(ex)), int(np.median(hits))
 
+def s1_level(scenario, level, probes, tag, extra, after=0):
+    async def w(sess, rec, rng, i):
+        await call(sess, rec, "GET /recommendations", "GET", f"/api/v1/recommendations?limit=20&after={after}", rng.choice(probes), tag=tag)
+    db_ms, db_blocks = explain_probe(RECO_SQL, (after, probes[0], probes[0]), f"plan_S1_{level}_reco.json")
+    likers_ms, likers_blocks = explain_probe(LIKERS_SQL, (probes[0], probes[0]), f"plan_S1_{level}_likers.json")
+    _, res = run_step(scenario, level, CFG["S1_CONC"], w, extra=dict(
+        extra, db_exec_ms=db_ms, db_blocks=db_blocks, likers_exec_ms=likers_ms, likers_blocks=likers_blocks))
+    return res
+
 def s1():
-    res_all = []
-    for H in S1_LEVELS:
-        probes = S1_PROBES[H]
-        async def w(sess, rec, rng, i, probes=probes, H=H):
-            await call(sess, rec, "GET /recommendations", "GET", "/api/v1/recommendations?limit=20", rng.choice(probes), tag=f"H={H}")
-        db_ms, blocks = explain_probe(probes[0])
-        _, res = run_step("S1_reco_vs_history", H, CFG["S1_CONC"], w, extra=dict(history=H, db_exec_ms=db_ms, db_blocks=blocks))
-        res_all.append(res)
-    show(pd.concat(res_all), ["history", "rps", "p50_ms", "p95_ms", "p99_ms", "db_exec_ms", "db_blocks", "pg_cores", "java_cores"])
+    cols = ["rps", "p50_ms", "p95_ms", "p99_ms", "db_exec_ms", "db_blocks", "likers_exec_ms", "likers_blocks", "pg_cores", "java_cores"]
+    # cursor levels only where the app returns next_after; elsewhere the EXPLAIN would show a query the app never runs
+    uid = S1_PROBES[S1_LEVELS[0]][0]
+    req = urllib.request.Request(BASE + "/api/v1/recommendations?limit=1", headers={"Authorization": "Bearer " + token(uid)})
+    has_cursor = "next_after" in json.loads(urllib.request.urlopen(req, timeout=10).read())
+    print("cursor (next_after):", has_cursor)
+    res = [s1_level("S1_reco_vs_history", f"{H}{'_cursor' if c else ''}", S1_PROBES[H], f"H={H}{' cursor' if c else ''}",
+                    dict(history=H, cursor=c), after=H if c else 0)
+           for H in S1_LEVELS for c in ((False, True) if has_cursor else (False,))]
+    show(pd.concat(res), ["history", "cursor"] + cols)
+    if not S1_LIKES: return
+    def incoming(idx):
+        return [s1_level("S1_reco_vs_incoming", f"I{I}_A{A}_idx{idx}", ids, f"I={I} A={A}% idx={idx}",
+                         dict(incoming=I, answered_pct=A, likes_index=idx))
+                for (I, A), ids in S1_LIKES.items()]
+    res = incoming("off")
+    db("CREATE INDEX ix_swipes_target_like ON swipes (target_id, created_at) WHERE action = 'LIKE'")
+    db("ANALYZE swipes")
+    try:
+        res += incoming("on")
+        # shows whether the app's own findLikers used the index, not only the EXPLAIN copy
+        print("ix_swipes_target_like scans:", db("select idx_scan from pg_stat_user_indexes where indexrelname = 'ix_swipes_target_like'", fetch=True)[0][0])
+    finally:
+        db("DROP INDEX ix_swipes_target_like")
+    show(pd.concat(res), ["incoming", "answered_pct", "likes_index"] + cols)
 
 # ## S2 – write load: `POST /swipes` by concurrency
 # Each request picks a swiper in `pool_a` and a uniformly random target (no pair twice, to avoid 409), at rising client
@@ -890,7 +955,7 @@ def run_once(sha, work):
     rows = []
     for r in ROWS:
         g = f"{r['scenario']} {r['level']} {r['name']}" + ("" if r["tag"] in ("", "all") else f" {r['tag']}")
-        rows += [dict(group=g, metric=k, value=nan(r[k])) for k in ("rps", "p50_ms", "p95_ms", "p99_ms", "err_pct", "db_exec_ms") if k in r]
+        rows += [dict(group=g, metric=k, value=nan(r[k])) for k in ("rps", "p50_ms", "p95_ms", "p99_ms", "err_pct", "db_exec_ms", "likers_exec_ms") if k in r]
     if "S5" in OUT:
         for _, r in OUT["S5"].iterrows():
             rows += [dict(group=f"S5 {r.connections} connections", metric=k, value=nan(r[k]))

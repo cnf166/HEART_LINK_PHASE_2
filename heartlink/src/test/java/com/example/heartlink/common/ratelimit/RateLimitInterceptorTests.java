@@ -87,8 +87,8 @@ class RateLimitInterceptorTests {
                 .thenReturn(new MessagePageResponse(List.of(), null));
         when(authService.login(any()))
                 .thenReturn(TokenResponse.bearer("access", 3600, "refresh"));
-        when(recommendationService.list(anyLong(), anyInt()))
-                .thenReturn(new RecommendationResponse(List.of()));
+        when(recommendationService.list(anyLong(), anyInt(), anyLong()))
+                .thenReturn(new RecommendationResponse(List.of(), 0));
         when(matchService.listActive(anyLong(), anyInt(), anyLong()))
                 .thenReturn(new MatchPageResponse(List.of(), 20, 0L, 0L));
 
