@@ -1,7 +1,8 @@
 package com.example.heartlink.chat.experimental;
 
+import java.util.concurrent.ThreadLocalRandom;
+
 import com.example.heartlink.common.security.JwtAuthFilter;
-import java.util.UUID;
 import com.example.heartlink.common.security.JwtService;
 import com.example.heartlink.entity.User;
 import com.example.heartlink.repository.UserRepository;
@@ -54,7 +55,6 @@ class ChatExperimentDisabledTests {
         mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(filter).build();
         jdbc.update("delete from refresh_tokens");
         jdbc.update("delete from notifications");
-        jdbc.update("delete from chat_idempotency_keys");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
         jdbc.update("delete from pair_likes");
@@ -77,7 +77,7 @@ class ChatExperimentDisabledTests {
         mvc.perform(post("/api/v1/matches/" + matchId + "/messages")
                         .header("Authorization", authA)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"baseline message\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                        .content("{\"content\":\"baseline message\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.content").value("baseline message"));
 
@@ -86,7 +86,7 @@ class ChatExperimentDisabledTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.next_before").value(org.hamcrest.Matchers.nullValue()))
-                .andExpect(jsonPath("$.next_after").doesNotExist());
+                .andExpect(jsonPath("$.next_after").value(org.hamcrest.Matchers.nullValue()));
 
         mvc.perform(get("/api/v1/experimental/matches/" + matchId + "/messages?after=0")
                         .header("Authorization", authA))

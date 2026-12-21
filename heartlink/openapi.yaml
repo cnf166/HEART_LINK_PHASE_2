@@ -222,8 +222,8 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
     get:
       tags: [Chat]
-      summary: Read message history of an active match
-      description: Newest ID first. Pass next_before as before for older messages. Omit before to refresh the latest page. A null next_before means no older page. Only active match participants can read history.
+      summary: Read message history or forward catch-up of an active match
+      description: Without after, returns newest ID first with next_before for older history. With after (>= 0), returns ascending IDs newer than after with next_after for forward catch-up. Cannot specify both before and after. Only active match participants can read history.
       parameters:
         - in: query
           name: limit
@@ -231,6 +231,9 @@ paths:
         - in: query
           name: before
           schema: { type: integer, format: int64, minimum: 1 }
+        - in: query
+          name: after
+          schema: { type: integer, format: int64, minimum: 0 }
       responses:
         '200':
           description: Message page
@@ -238,16 +241,37 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, next_before]
+                required: [items, next_before, next_after]
                 properties:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/Message' }
                   next_before: { type: integer, format: int64, nullable: true }
+                  next_after: { type: integer, format: int64, nullable: true }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/chat/stream:
+    get:
+      tags: [Chat]
+      summary: Subscribe to ephemeral chat message hints using non-blocking Server-Sent Events
+      description: Authenticated per-member SSE stream. Emits event message.created with pure {match_id, message_id} hints strictly after commit to both sender and recipient streams. Clients fetch durable messages via GET /api/v1/matches/{matchId}/messages?after=... and recover all active matches on reconnect using per-match forward cursors (do not rely solely on Last-Event-ID). Default-off until CHAT_DELIVERY_SSE_ENABLED=true.
+      responses:
+        '200':
+          description: Non-blocking SSE stream; closes on JWT expiration, pending-work overflow, or stalled writes
+          content:
+            text/event-stream:
+              schema: { type: string, description: 'SSE message.created frames with JSON {"match_id":1,"message_id":2}' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503':
+          description: SSE disabled (CHAT_STREAM_DISABLED) or global stream capacity reached (SERVICE_BUSY); fall back to polling using Retry-After
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/v1/notifications:
     get:
       tags: [Notifications]
