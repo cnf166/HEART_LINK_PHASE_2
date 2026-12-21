@@ -37,12 +37,6 @@ A random 32-bit key is enough because it only has to be unique per user within 2
 
 #15 kept keys in `chat_idempotency_keys` for 24 hours. Each send then ran three writes in one transaction: insert the key, insert the message, update the key with the message id. In S7 (local, only #15 changed) spread sends fell from 3,563 to 1,219 rps (−66%) and PostgreSQL CPU per send rose about 5 times.
 
-The table is removed. `ddl-auto=update` never drops tables, so a database that ran #15 keeps it until dropped by hand:
-
-```sql
-DROP TABLE IF EXISTS chat_idempotency_keys;
-```
-
 ## Evidence
 
 **Resends** (`heartlink/benchmark/retry_check.py`: starts each commit, makes a match through the API, counts rows in `messages`)
