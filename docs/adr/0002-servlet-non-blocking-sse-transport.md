@@ -1,0 +1,16 @@
+# Use Servlet 6 Non-Blocking WriteListener for Chat SSE Transport
+
+**Status:** Provisional (pending Issue #18 Kaggle benchmark validation).
+
+We use Servlet 6 asynchronous processing (`AsyncContext`, `AsyncListener`) and non-blocking `ServletOutputStream` writes via `WriteListener` (`isReady()`) for the production **Chat Hint Stream** (`GET /api/v1/chat/stream`), instead of Spring MVC `SseEmitter` or a shared blocking dispatch executor. In `spring-webmvc-7.0.9`, `ResponseBodyEmitter.send()`, `complete()`, and `completeWithError()` all contend on the same uninterruptible `ReentrantLock writeLock` across blocking Servlet socket writes, so four stalled connections can exhaust a shared blocking pool and block watchdog cleanup; explicit `isReady()` gating prevents slow clients from holding threads or starving healthy connections while keeping zero external dependencies.
+
+## Considered Options
+
+- **Spring MVC `SseEmitter` + shared bounded blocking executor:** Rejected because `SseEmitter.send()` performs blocking Servlet I/O while holding `ResponseBodyEmitter.writeLock`; concurrent slow peers exhaust shared dispatcher threads and block `complete()` / `completeWithError()` from a watchdog thread until Tomcat's socket write timeout expires.
+- **Java 21 virtual threads + `SseEmitter`:** Evaluated and not selected. Virtual threads improve scalability of blocking tasks, but do not provide explicit Servlet output-readiness backpressure (`isReady()`) or lock-free eviction while `ResponseBodyEmitter.writeLock` is held during a stalled write.
+
+## Consequences
+
+- **Explicit per-connection backpressure and isolation:** Each connection owns its own bounded coalesced pending-match buffer (`match_id -> max_message_id`) and write state; writes and flushes execute only when `ServletOutputStream.isReady()` is `true`, and callbacks yield control to Tomcat once their per-callback frame budget is exhausted. Overflowing pending work or exceeding the backpressure stall timeout immediately unlinks the stream from hint delivery (`evictedOverflowCount` / `evictedStalledCount`) and defers `AsyncContext.complete()` to Tomcat's `onWritePossible()` / `onError()` / `onTimeout()` callback when backpressured (preserving Servlet 6 thread safety and preventing `RecycleRequiredException`), while counting pending-teardown sockets against `sseMaxTotalConnections` until `AsyncListener.onComplete()` confirms release. Clients reconnect and recover committed messages from PostgreSQL via per-match **Forward Cursor**.
+- **Lifecycle and DB resource isolation:** `AsyncListener` handles idempotent cleanup on completion, timeout, and error. Because `request.startAsync()` runs without Spring `WebAsyncManager`, `DatabaseAdmissionInterceptor.afterCompletion()` releases the DB admission lease immediately after active-user validation returns, holding zero DB connections or transactions for the stream's lifetime.
+- **Provisional status & observability note:** This choice does not imply that any latency, throughput, resource, or idle-read target has passed; empirical validation remains gated on Issue #18. Because production delivery bypasses `SseEmitter`, Issue #11's experimental `ChatHintStream` (on `SseEmitter`) remains untouched through Issue #18.
