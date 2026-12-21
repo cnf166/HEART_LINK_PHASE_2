@@ -296,6 +296,29 @@ class Phase1ApiTests {
     }
 
     @Test
+    void recommendationsPageByCursorAndKeepLikers() throws Exception {
+        Long d = user("d");
+        mvc.perform(get("/api/v1/recommendations?limit=2").header("Authorization", auth(a)))
+                .andExpect(jsonPath("$.items[0].id").value(b.intValue()))
+                .andExpect(jsonPath("$.items[1].id").value(c.intValue()))
+                .andExpect(jsonPath("$.next_after").value(c.intValue()));
+        // served but not swiped: b and c are skipped from this cursor on; a liker shows whatever its id
+        swipes.swipe(b, new SwipeRequest(a, "like"));
+        mvc.perform(get("/api/v1/recommendations?limit=2&after=" + c).header("Authorization", auth(a)))
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].id").value(b.intValue()))
+                .andExpect(jsonPath("$.items[1].id").value(d.intValue()))
+                .andExpect(jsonPath("$.next_after").value(d.intValue()));
+        // exhausted: empty page, cursor unchanged; after=0 starts over
+        swipes.swipe(a, new SwipeRequest(b, "pass"));
+        mvc.perform(get("/api/v1/recommendations?after=" + d).header("Authorization", auth(a)))
+                .andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.next_after").value(d.intValue()));
+        mvc.perform(get("/api/v1/recommendations").header("Authorization", auth(a)))
+                .andExpect(jsonPath("$.items[0].id").value(c.intValue()));
+    }
+
+    @Test
     void recommendationsEnforceDefaultAndLimit() throws Exception {
         for (int i = 0; i < 55; i++) user("extra" + i);
         mvc.perform(get("/api/v1/recommendations").header("Authorization", auth(a)))

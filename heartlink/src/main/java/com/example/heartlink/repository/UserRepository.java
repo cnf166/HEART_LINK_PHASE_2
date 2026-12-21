@@ -14,14 +14,15 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     boolean existsByEmail(String email);
 
+    /** Users with id above {@code after} whom {@code userId} has not swiped, by id. */
     @Query("""
             select u from User u
-            where u.id <> :userId
+            where u.id > :after and u.id <> :userId
               and not exists (select s.id from Swipe s
                               where s.swiper.id = :userId and s.target.id = u.id)
             order by u.id
             """)
-    List<User> findRecommendations(@Param("userId") Long userId, Pageable pageable);
+    List<User> findRecommendations(@Param("userId") Long userId, @Param("after") long after, Pageable pageable);
 
     /** Users who liked {@code userId} and whom {@code userId} has not swiped, oldest like first. */
     @Query("""

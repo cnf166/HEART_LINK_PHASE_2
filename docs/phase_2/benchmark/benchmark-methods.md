@@ -36,11 +36,11 @@ With `HL_TARGETS=hot`, 20% of swipes go to the 20 highest user IDs (Zipf 1.2), w
 
 ## Scenario stress suite (S1–S8)
 
-Code: `heartlink/benchmark/stress.py` on `harness.py`, ported from `heartlink_kaggle_bench.ipynb` at `d1d353d` with the same scenarios, levels and driver. Run locally with `python stress.py`, or on Kaggle with `stress_bench.ipynb`; `HL_SCENARIOS` picks scenarios (default all). The version used for the [Issue #3 baseline report](benchmark-baseline-report.md) is `heartlink_kaggle_bench.ipynb` at `1080aea` (S1–S7).
+Code: `heartlink/benchmark/stress.py` on `harness.py`, ported from `heartlink_kaggle_bench.ipynb` at `d1d353d` with the same scenarios, levels and driver; S1 adds incoming-likes levels and `findLikers` plans (#27). Run locally with `python stress.py`, or on Kaggle with `stress_bench.ipynb`; `HL_SCENARIOS` picks scenarios (default all). The version used for the [Issue #3 baseline report](benchmark-baseline-report.md) is `heartlink_kaggle_bench.ipynb` at `1080aea` (S1–S7).
 
 | Scenario | Measures |
 | --- | --- |
-| S1 | Recommendation latency and SQL cost at 0–20,000 past swipes, 8 clients |
+| S1 | Recommendation latency and SQL cost (`findRecommendations`, `findLikers`) at 0–20,000 past swipes (from the start and with cursor `after=H`), and at 100–5,000 incoming swipes (half likes) with 0/50/90% of likers already answered, with and without a partial index for `findLikers`, 8 clients |
 | S2 | Swipe throughput with uniform random targets, 1–64 clients |
 | S3 | Match correctness under reciprocal, duplicate and star-shaped concurrent likes |
 | S4 | Swipe latency with Zipf 1.2 popular targets, 32 clients |
