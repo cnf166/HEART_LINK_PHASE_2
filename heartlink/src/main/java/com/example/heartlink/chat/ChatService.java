@@ -1,9 +1,12 @@
 package com.example.heartlink.chat;
 
 import com.example.heartlink.chat.dto.*;
+import com.example.heartlink.chat.experimental.ExperimentalMessagePageResponse;
+import com.example.heartlink.chat.experimental.MessageCreated;
 import com.example.heartlink.common.error.ApiException;
 import com.example.heartlink.entity.*;
 import com.example.heartlink.repository.*;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -20,14 +23,16 @@ public class ChatService {
     private final MessageRepository messages;
     private final UserRepository users;
     private final ChatIdempotencyKeyRepository keys;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public ChatService(MatchRepository matches, MessageRepository messages, UserRepository users,
-                       ChatIdempotencyKeyRepository keys, Clock clock) {
+                       ChatIdempotencyKeyRepository keys, ApplicationEventPublisher events, Clock clock) {
         this.matches = matches;
         this.messages = messages;
         this.users = users;
         this.keys = keys;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -46,10 +51,13 @@ public class ChatService {
             return replay(userId, matchId, request);
         }
         var sender = match.getUserA().getId().equals(userId) ? match.getUserA() : match.getUserB();
+        Long recipientId = match.getUserA().getId().equals(userId)
+                ? match.getUserB().getId() : match.getUserA().getId();
         // PostgreSQL keeps microseconds; truncating makes this response equal to a later replay or history read.
         var message = messages.saveAndFlush(Message.builder().match(match).sender(sender)
                 .content(request.content()).createdAt(clock.instant().truncatedTo(ChronoUnit.MICROS)).build());
         keys.attach(userId, request.idempotencyKey(), message.getId());
+        events.publishEvent(new MessageCreated(matchId, message.getId(), recipientId));
         return MessageResponse.from(message);
     }
 
@@ -67,6 +75,36 @@ public class ChatService {
         }
         requireUser(userId);
         requireParticipant(matches.findById(matchId).orElseThrow(this::notFound), userId);
+        return listBackwardPage(matchId, limit, before);
+    }
+
+    /**
+     * Pure PostgreSQL experimental read supporting forward catch-up (`after`, ascending IDs)
+     * while preserving backward (`before`, descending IDs) semantics unchanged.
+     */
+    @Transactional(readOnly = true)
+    public ExperimentalMessagePageResponse listExperimental(Long userId, Long matchId, int limit,
+                                                            Long before, Long after) {
+        if (before != null && after != null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
+                    "Cannot specify both before and after cursors");
+        }
+        if (limit < 1 || limit > 50 || (before != null && before < 1) || (after != null && after < 0)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Invalid limit or cursor");
+        }
+        requireUser(userId);
+        requireParticipant(matches.findById(matchId).orElseThrow(this::notFound), userId);
+        if (after != null) {
+            var rows = messages.findByMatchIdAndIdGreaterThanOrderByIdAsc(matchId, after, PageRequest.of(0, limit + 1));
+            var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
+            Long nextAfter = rows.size() > limit ? items.getLast().id() : null;
+            return new ExperimentalMessagePageResponse(items, null, nextAfter);
+        }
+        var backward = listBackwardPage(matchId, limit, before);
+        return new ExperimentalMessagePageResponse(backward.items(), backward.nextBefore(), null);
+    }
+
+    private MessagePageResponse listBackwardPage(Long matchId, int limit, Long before) {
         // Fetch one extra row to determine whether older messages remain without a count query.
         var page = PageRequest.of(0, limit + 1);
         var rows = before == null ? messages.findByMatchIdOrderByIdDesc(matchId, page)
@@ -91,6 +129,11 @@ public class ChatService {
         if (match.getStatus() != MatchStatus.ACTIVE) {
             throw notFound();
         }
+    }
+
+    @Transactional(readOnly = true)
+    public void requireActiveUser(Long userId) {
+        requireUser(userId);
     }
 
     private void requireUser(Long userId) {

@@ -242,3 +242,81 @@ class Issue9Monitor(threading.Thread):
                                     error=f"{type(error).__name__}: {error}", interval_ns=interval_ns)
         self.writer.write(record)
         self.missed[kind] += record["missed_deadlines"]
+
+
+def capture_pg_stat_snapshot(dsn, *, pg_connect=None, tables=("users", "matches", "messages")):
+    """Capture a read-only PostgreSQL statistics snapshot outside the application Hikari pool."""
+    if pg_connect is not None:
+        connection = pg_connect(dsn)
+    else:
+        import psycopg2
+        connection = psycopg2.connect(dsn, application_name="issue11-readonly-stats")
+    connection.set_session(readonly=True, autocommit=True)
+    try:
+        cursor = connection.cursor()
+        try:
+            cursor.execute("""SELECT xact_commit, xact_rollback, blks_read, blks_hit,
+                                     tup_returned, tup_fetched, deadlocks
+                              FROM pg_stat_database
+                              WHERE datname = current_database()""")
+            db_row = cursor.fetchone()
+            db_stats = {
+                "xact_commit": int(db_row[0]),
+                "xact_rollback": int(db_row[1]),
+                "blks_read": int(db_row[2]),
+                "blks_hit": int(db_row[3]),
+                "tup_returned": int(db_row[4]),
+                "tup_fetched": int(db_row[5]),
+                "deadlocks": int(db_row[6]),
+            }
+            cursor.execute("""SELECT relname, seq_scan, seq_tup_read, idx_scan, idx_tup_fetch
+                              FROM pg_stat_user_tables
+                              WHERE relname = ANY(%s)""", (list(tables),))
+            table_stats = {
+                row[0]: {
+                    "seq_scan": int(row[1] or 0),
+                    "seq_tup_read": int(row[2] or 0),
+                    "idx_scan": int(row[3] or 0),
+                    "idx_tup_fetch": int(row[4] or 0),
+                }
+                for row in cursor.fetchall()
+            }
+            cursor.execute("""SELECT relname, heap_blks_read, heap_blks_hit, idx_blks_read, idx_blks_hit
+                              FROM pg_statio_user_tables
+                              WHERE relname = ANY(%s)""", (list(tables),))
+            io_stats = {
+                row[0]: {
+                    "heap_blks_read": int(row[1] or 0),
+                    "heap_blks_hit": int(row[2] or 0),
+                    "idx_blks_read": int(row[3] or 0),
+                    "idx_blks_hit": int(row[4] or 0),
+                }
+                for row in cursor.fetchall()
+            }
+            pg_stat_statements_available = False
+            sql_select_calls = None
+            try:
+                cursor.execute("""SELECT coalesce(sum(calls), 0)
+                                  FROM pg_stat_statements
+                                  WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+                                    AND lower(query) LIKE 'select %'""")
+                stmt_row = cursor.fetchone()
+                if stmt_row is not None:
+                    pg_stat_statements_available = True
+                    sql_select_calls = int(stmt_row[0] or 0)
+            except Exception:
+                pg_stat_statements_available = False
+                sql_select_calls = None
+            return {
+                "captured_utc_ns": time.time_ns(),
+                "captured_monotonic_ns": time.monotonic_ns(),
+                "database": db_stats,
+                "tables": table_stats,
+                "io": io_stats,
+                "pg_stat_statements_available": pg_stat_statements_available,
+                "sql_select_calls": sql_select_calls,
+            }
+        finally:
+            cursor.close()
+    finally:
+        connection.close()
