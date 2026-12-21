@@ -1,0 +1,18 @@
+# Use Ephemeral Chat SSE Hints With PostgreSQL Forward Cursor Catch-Up
+
+**Status:** Provisional (pending Issue #18 Kaggle benchmark validation).
+
+We provisionally select a single-instance, per-**Member** **Chat Hint Stream** (`GET /api/v1/chat/stream`) emitting pure `{match_id, message_id}` **SSE Hints** after transaction commit, paired with a PostgreSQL **Forward Cursor** (`after` / `next_after`) on `GET /api/v1/matches/{matchId}/messages` for durable retrieval, **Reconnect Recovery**, and polling fallback. Existing polling and pure cursor polling both analytically execute ~500 logical polls/s (~1,500 SQL `SELECT` statements/s across `users`, `matches`, and `messages`) per 1,000 idle chats at a 2-second interval, whereas connected SSE streams eliminate steady-state idle database reads while keeping PostgreSQL as the single **Durable Message History**.
+
+## Considered Options
+
+- **Option A — Retain existing backward-cursor polling (`before`):** Lowest operational complexity, but analytically re-reads ~500 pages/s (~1,500 SQL `SELECT`s/s and up to ~10,500 message rows/s) per 1,000 idle chats at a 2-second interval and caps visibility latency at the poll cadence.
+- **Option B — Pure PostgreSQL forward-cursor polling (`after`):** Eliminates redundant message row serialization while idle, but still executes ~500 logical polls/s (~1,500 SQL `SELECT`s/s) per 1,000 idle chats, analytically missing the `≤ 100 idle DB reads/s per 1,000 chats` target. Retained inside Option C as the durable catch-up and degraded fallback path.
+- **External broker / multi-instance fanout (e.g., Redis Pub/Sub):** Solves multi-instance SSE fanout, but is explicitly out of scope for Heartlink Phase 2's single-instance architecture and adds new infrastructure and operational failure modes.
+
+## Consequences
+
+- **Provisional status — no benchmark claims yet:** Issue #11's experimental code was merged in PR #31 without executing the Kaggle 4-vCPU / 32-GB benchmark matrix. All idle-load figures above are analytical estimates from the verified SQL path, not measured results. Issue #18 must supply raw three-trial isolated and mixed-load evidence before upgrading this ADR from Provisional to Benchmark-Supported (or revisiting the decision).
+- **Default-off rollout and viable rollback:** `GET /api/v1/chat/stream` ships mapped with `CHAT_DELIVERY_SSE_ENABLED=false` by default, returning `503 CHAT_STREAM_DISABLED` with `Retry-After` until explicitly enabled after validation. Rolling back to polling requires only flipping `CHAT_DELIVERY_SSE_ENABLED=false` with zero schema changes or client breakage.
+- **Single-instance and non-blocking transport:** The in-memory connection registry is bound to one JVM instance; scaling beyond one instance later requires replacing the internal delivery seam with a cross-instance event transport. Production SSE delivery uses Servlet 6 non-blocking `AsyncContext` + `WriteListener` (see [0002-servlet-non-blocking-sse-transport.md](0002-servlet-non-blocking-sse-transport.md)) with per-member caps (`5`), global caps (`2000`), per-connection coalescing, bounded pending work, and stalled-connection eviction so slow clients cannot starve healthy connections; closing a stalled or overflowing stream never loses durable messages in PostgreSQL.
+- **Client contract responsibility:** Because this repository is backend-only, clients must implement **Client-Visible Deduplication** by stable `Message.id` (including ignoring self-sent hints from multi-device fanout) and per-match **Forward Cursor** **Reconnect Recovery** rather than relying on SSE `Last-Event-ID`.

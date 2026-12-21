@@ -4,7 +4,7 @@
 # - Local: app and PostgreSQL run in Docker (`docker-compose.local.yml`, CPUs 0-3) from an image built per commit.
 # - Kaggle: no Docker; JDK 21 and PostgreSQL 16 are installed and run directly, from a jar built per commit.
 
-import os, re, shutil, subprocess, time, platform, resource, statistics, urllib.request
+import os, re, json, uuid, shutil, subprocess, time, platform, resource, statistics, urllib.request, urllib.error
 from pathlib import Path
 
 ON_KAGGLE = Path("/kaggle/working").exists()
@@ -280,6 +280,22 @@ def token(uid):
     import jwt
     now = int(time.time())
     return jwt.encode({"sub": str(uid), "iat": now, "exp": now + 6 * 3600}, JWT_SECRET, algorithm="HS256")
+
+def int_chat_keys():
+    """Whether the running app takes chat idempotency keys as 32-bit integers (#36) rather than UUIDs (#15)."""
+    # no such match: a key the app can parse gets past the body to 401/404, a UUID-only app answers 400
+    req = urllib.request.Request(BASE + "/api/v1/matches/9223372036854775807/messages", method="POST",
+                                 data=json.dumps({"content": "probe", "idempotency_key": 1}).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + token(1)})
+    try:
+        urllib.request.urlopen(req, timeout=10)
+        return True
+    except urllib.error.HTTPError as e:
+        return e.code != 400
+
+def chat_key(int_keys):
+    """A new chat idempotency key in the format the app takes."""
+    return int.from_bytes(os.urandom(4), "big", signed=True) if int_keys else str(uuid.uuid4())
 
 # ## Report tables
 

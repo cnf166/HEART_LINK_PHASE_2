@@ -127,7 +127,7 @@ export default function (setupData) {
             const path = `/api/v1/matches/${matchId}/messages`;
             if (operation === 'chat_reads') request(operation, 'GET', `${path}?limit=20`, uid, null);
             else request(operation, 'POST', path, uid,
-                { content: `issue9-${PLAN.seed}-${operation}-${index}`, idempotency_key: crypto.randomUUID() });
+                { content: `issue9-${PLAN.seed}-${operation}-${index}`, idempotency_key: Math.floor(Math.random() * 2 ** 32) - 2 ** 31 });
             return;
         }
         default: throw new Error(`Unknown Issue #9 operation ${operation}`);

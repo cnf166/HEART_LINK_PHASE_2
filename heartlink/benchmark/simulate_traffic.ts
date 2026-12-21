@@ -25,6 +25,7 @@ interface Seed {
     refresh: Record<string, string>;
     chats: Record<string, number[]>;
     hist_before: Record<string, number>;
+    int_keys: boolean;   // chat idempotency_key as a 32-bit integer (#36), else a UUID (#15)
 }
 
 interface UserState {
@@ -259,7 +260,7 @@ function dispatch(s: UserState, kind: string, t: number, r: Rng) {
             if (s.chat !== null) call('chat_poll', t, 'GET', `/api/v1/matches/${s.chat}/messages?limit=20`, s.uid, null, [200, 404]);
             return;
         case 'send':
-            if (s.chat !== null) call('chat_send', t, 'POST', `/api/v1/matches/${s.chat}/messages`, s.uid, { content: 'hello ' + 'x'.repeat(40), idempotency_key: crypto.randomUUID() }, [201, 404]);
+            if (s.chat !== null) call('chat_send', t, 'POST', `/api/v1/matches/${s.chat}/messages`, s.uid, { content: 'hello ' + 'x'.repeat(40), idempotency_key: SEED.int_keys ? Math.floor(Math.random() * 2 ** 32) - 2 ** 31 : crypto.randomUUID() }, [201, 404]);
             return;
         case 'matches': call('matches', t, 'GET', '/api/v1/matches?limit=20&offset=0', s.uid, null, [200]); return;
         case 'notifications': call('notifications', t, 'GET', '/api/v1/notifications?limit=20', s.uid, null, [200]); return;

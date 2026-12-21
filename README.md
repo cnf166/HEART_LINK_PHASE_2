@@ -89,7 +89,7 @@ Các API nghiệp vụ cần header `Authorization: Bearer <access_token>`, ngo�
 | `POST /api/v1/swipes` | Gửi `{ "target_id": 2, "action": "like" }` hoặc `pass` |
 | `GET /api/v1/matches?limit=20&offset=0` | Xem các match đang hoạt động |
 | `DELETE /api/v1/matches/{id}` | Hủy match |
-| `POST /api/v1/matches/{matchId}/messages` | Gửi `{ "content": "Chào bạn!", "idempotency_key": "<uuid>" }`; gửi lại cùng key trả lại tin cũ |
+| `POST /api/v1/matches/{matchId}/messages` | Gửi `{ "content": "Chào bạn!", "idempotency_key": <số nguyên 32-bit ngẫu nhiên> }`; gửi lại cùng key trong 2 phút trả lại tin cũ |
 | `GET /api/v1/matches/{matchId}/messages?limit=20` | Đọc tin; gửi tiếp `before=next_before` để lấy tin cũ |
 | `GET /api/v1/notifications?limit=20` | Đọc thông báo; gửi tiếp `cursor=next_cursor` để lấy trang cũ |
 | `GET /api/v1/notifications/stream` | Mở SSE nhận sự kiện `match.created` |

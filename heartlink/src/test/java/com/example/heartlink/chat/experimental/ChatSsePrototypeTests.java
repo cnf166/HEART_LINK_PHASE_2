@@ -1,5 +1,7 @@
 package com.example.heartlink.chat.experimental;
 
+import java.util.concurrent.ThreadLocalRandom;
+
 import com.example.heartlink.common.security.JwtService;
 import com.example.heartlink.entity.User;
 import com.example.heartlink.repository.UserRepository;
@@ -18,7 +20,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
-import java.util.UUID;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
@@ -83,7 +84,6 @@ class ChatSsePrototypeTests {
         http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
         jdbc.update("delete from refresh_tokens");
         jdbc.update("delete from notifications");
-        jdbc.update("delete from chat_idempotency_keys");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
         jdbc.update("delete from pair_likes");
@@ -353,7 +353,7 @@ class ChatSsePrototypeTests {
                 HttpRequest.newBuilder(uri("/api/v1/matches/" + matchId + "/messages"))
                         .header("Authorization", auth(senderId))
                         .header("Content-Type", "application/json")
-                        .POST(HttpRequest.BodyPublishers.ofString("{\"content\":\"" + content + "\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"content\":\"" + content + "\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
     }
