@@ -12,7 +12,7 @@
 # - Results: one zip per run, `results/<time>-<ref>-<label>.zip`, and one report per execution, `results/report-<time>-<label>.md`,
 #   rewritten after every run.
 
-import os, sys, json, time, random, shutil, threading, asyncio, uuid
+import os, sys, json, time, random, shutil, threading, asyncio, uuid, urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # runpy (stress_bench.ipynb) does not put this folder on the path
@@ -338,9 +338,14 @@ def s1_level(scenario, level, probes, tag, extra, after=0):
 
 def s1():
     cols = ["rps", "p50_ms", "p95_ms", "p99_ms", "db_exec_ms", "db_blocks", "likers_exec_ms", "likers_blocks", "pg_cores", "java_cores"]
+    # cursor levels only where the app returns next_after; elsewhere the EXPLAIN would show a query the app never runs
+    uid = S1_PROBES[S1_LEVELS[0]][0]
+    req = urllib.request.Request(BASE + "/api/v1/recommendations?limit=1", headers={"Authorization": "Bearer " + token(uid)})
+    has_cursor = "next_after" in json.loads(urllib.request.urlopen(req, timeout=10).read())
+    print("cursor (next_after):", has_cursor)
     res = [s1_level("S1_reco_vs_history", f"{H}{'_cursor' if c else ''}", S1_PROBES[H], f"H={H}{' cursor' if c else ''}",
                     dict(history=H, cursor=c), after=H if c else 0)
-           for H in S1_LEVELS for c in (False, True)]
+           for H in S1_LEVELS for c in ((False, True) if has_cursor else (False,))]
     show(pd.concat(res), ["history", "cursor"] + cols)
     if not S1_LIKES: return
     def incoming(idx):
