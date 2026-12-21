@@ -1,12 +1,13 @@
 # Local stack: app + PostgreSQL 16 with fixed resources (Kaggle benchmark settings), pinned to CPUs 0-3.
 # Default: builds the app from this checkout (run `./mvnw -DskipTests package` first).
-# HL_IMAGE: runs a prebuilt image instead, e.g. heartlink-bench:<sha> from benchmark/bench.py.
+# HL_IMAGE: runs a prebuilt image instead, e.g. heartlink-bench:<sha> from benchmark/harness.py.
+# HL_PG_OPTS: PostgreSQL settings (each suite passes its own); RATE_LIMIT_ENABLED: the app's rate limiter (default on).
 name: heartlink-local
 
 services:
   postgres:
     image: postgres:16-alpine
-    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "max_connections=200", "-c", "max_wal_size=4GB"]
+    command: postgres ${HL_PG_OPTS:--c shared_buffers=512MB -c max_connections=200 -c max_wal_size=4GB}
     environment:
       POSTGRES_DB: heartlink
       POSTGRES_USER: postgres
@@ -34,6 +35,7 @@ services:
       SPRING_DATASOURCE_PASSWORD: "123456"
       JWT_SECRET: heartlink-bench-secret-0123456789abcdef
       SERVER_PORT: "8080"
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
     ports:
       - "127.0.0.1:8080:8080"
     cpuset: "0-3"

@@ -12,24 +12,23 @@
 # - Results: one zip per run, `results/<time>-<ref>-<label>.zip`, and one report per execution, `results/report-<time>-<label>.md`,
 #   rewritten after every run.
 
-import os, sys, re, json, time, math, random, shutil, subprocess, threading, platform, resource, hashlib, secrets, statistics
+import os, sys, json, time, math, random, shutil, subprocess, threading, hashlib, secrets
 from pathlib import Path
 
-ON_KAGGLE = Path("/kaggle/working").exists()
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # runpy (bench.ipynb) does not put this folder on the path
+import harness
+from harness import ON_KAGGLE, RESULTS_ROOT, BASE, HOST, db, dsn, token, md_table
+
 QUICK = bool(int(os.environ.get("HL_QUICK", "0")))   # True = pipeline check only, do NOT report these numbers
 REFS = os.environ.get("HL_REFS", "bench/baseline-liked-first,vinh/master").split(",")   # baseline first, then candidate(s)
 RUNS = int(os.environ.get("HL_RUNS", "1" if QUICK else "3"))       # runs per commit
 USERS = int(os.environ.get("HL_USERS", "100" if QUICK else "2000"))   # concurrent active users
 
 BRANCH = os.environ.get("HL_BRANCH", "vinh/master")   # Kaggle: branch bench.ipynb clones to get this file
-REPO_ROOT = Path(__file__).resolve().parents[2]
-RESULTS_ROOT = Path("/kaggle/working/results") if ON_KAGGLE else REPO_ROOT / "heartlink" / "benchmark" / "results"
-COMPOSE = REPO_ROOT / "heartlink" / "docker-compose.local.yml"
 
 CFG = dict(
     REFS=REFS, RUNS=RUNS, USERS=USERS, ON_KAGGLE=ON_KAGGLE, BRANCH=BRANCH,
-    PG_PORT=5433, APP_PORT=8080,
-    JVM_OPTS="-Xms1g -Xmx2g",                                   # same in docker-compose.local.yml
+    PG_PORT=harness.PG_PORT, APP_PORT=harness.APP_PORT, JVM_OPTS=harness.JVM_OPTS,
     PG_OPTS="-c shared_buffers=512MB -c max_connections=200 -c max_wal_size=4GB",   # same in docker-compose.local.yml
     N_USERS=50_000, WARMUP=60, DURATION=300, DRAIN_S=30, LEAD_S=20, SEED=42,
     K6_VERSION="1.0.0", K6_WORKERS=max(40, USERS // 25), K6_CPUS="4-11",   # K6_CPUS: local only
@@ -50,106 +49,12 @@ assert CFG["N_USERS"] - CFG["HOT_N"] > max(CFG["HISTORY_MAX"], USERS * (1 + CFG[
 WARMUP, DURATION = CFG["WARMUP"], CFG["DURATION"]
 T_END = WARMUP + DURATION
 
-JWT_SECRET = "heartlink-bench-secret-0123456789abcdef"   # must match docker-compose.local.yml
 print("ON_KAGGLE =", ON_KAGGLE, "| QUICK =", QUICK, "| REFS =", REFS, "| RUNS =", RUNS, "| USERS =", USERS,
       "| TARGETS =", CFG["TARGETS"], "| RESULTS =", RESULTS_ROOT)
 
-# ## 0. Host
+# ## 0. Host, tools and build (harness.py)
 
-def sh(cmd, check=True, timeout=None):
-    r = subprocess.run(cmd, shell=True, text=True, capture_output=True, timeout=timeout)
-    if check and r.returncode != 0:
-        raise RuntimeError(f"$ {cmd}\n--- stdout ---\n{r.stdout[-3000:]}\n--- stderr ---\n{r.stderr[-3000:]}")
-    return r.stdout.strip()
-
-def host_specs():
-    lscpu = dict(l.split(":", 1) for l in sh("lscpu", check=False).splitlines() if ":" in l)
-    get = lambda k: lscpu.get(k, "?").strip()
-    mem = {l.split(":")[0]: int(l.split()[1]) for l in Path("/proc/meminfo").read_text().splitlines()}   # kB
-    # a container may get fewer CPUs than the machine shows (cgroup v2 quota)
-    quota = Path("/sys/fs/cgroup/cpu.max")
-    q = quota.read_text().split() if quota.exists() else ["max"]
-    RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
-    disk = shutil.disk_usage(RESULTS_ROOT)
-    osr = dict(l.split("=", 1) for l in Path("/etc/os-release").read_text().splitlines() if "=" in l)
-    return {
-        "CPU model": get("Model name"),
-        "CPU topology": f"{get('Socket(s)')} socket(s) x {get('Core(s) per socket')} cores x {get('Thread(s) per core')} threads",
-        "Logical CPUs": os.cpu_count(),
-        "CPU max MHz": get("CPU max MHz"),
-        "CPU quota (cgroup)": "none" if q[0] == "max" else f"{int(q[0]) / int(q[1]):g} CPUs",
-        "RAM": f"{mem['MemTotal'] / 2**20:.1f} GiB ({mem['MemAvailable'] / 2**20:.1f} GiB available)",
-        "Swap": f"{mem['SwapTotal'] / 2**20:.1f} GiB",
-        "Disk (results)": f"{disk.free / 2**30:.0f} GiB free of {disk.total / 2**30:.0f} GiB",
-        "OS": osr.get("PRETTY_NAME", "?").strip('"'),
-        "Kernel": platform.release(),
-        "Python": platform.python_version(),
-    }
-
-HOST = host_specs()   # section 1 adds tool versions
-for k, v in HOST.items(): print(f"{k:20} {v}")
-
-# ## 1. Tools
-
-if ON_KAGGLE:
-    PIP = "pip install -q psycopg2-binary pyjwt psutil pandas numpy"
-    if subprocess.run(PIP, shell=True, capture_output=True).returncode != 0:      # PEP 668 environments
-        sh(PIP + " --break-system-packages", timeout=900)
-
-    # ---- JDK 21 (javac is needed: Maven compiles the app) ----
-    def java_major():
-        r = subprocess.run("javac -version", shell=True, text=True, capture_output=True)
-        m = re.search(r'javac (\d+)', r.stderr + r.stdout)
-        return int(m.group(1)) if m else 0
-    def use_jdk(home):
-        os.environ["JAVA_HOME"] = str(home)
-        os.environ["PATH"] = f"{home}/bin:" + os.environ["PATH"]
-    if java_major() < 21:
-        sh("apt-get update -qq", check=False)
-        sh("DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openjdk-21-jdk-headless", check=False, timeout=900)
-        for cand in sorted(Path("/usr/lib/jvm").glob("*21*")):
-            if (cand / "bin/java").exists(): use_jdk(cand); break
-    if java_major() < 21:     # fallback: Temurin 21 tarball
-        sh("mkdir -p /opt/jdk21 && curl -fsSL 'https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse' | tar -xz -C /opt/jdk21 --strip-components=1", timeout=900)
-        use_jdk("/opt/jdk21")
-    assert java_major() >= 21, "JDK 21 install failed"
-
-    # ---- PostgreSQL 16 (PGDG repo if the distro has no 16) ----
-    def pg_bin():
-        c = sorted(Path("/usr/lib/postgresql").glob("*/bin/initdb"), key=lambda p: int(p.parent.parent.name))
-        return c[-1].parent if c else None
-    def pg_ok(): return pg_bin() is not None and int(pg_bin().parent.name) == 16
-    if not pg_ok():
-        sh("apt-get update -qq", check=False)
-        sh("DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-16 postgresql-contrib", check=False, timeout=900)
-    if not pg_ok():
-        sh("DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates gnupg", check=False)
-        sh("install -d /usr/share/postgresql-common/pgdg && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc", check=False)
-        sh('. /etc/os-release && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list', check=False)
-        sh("apt-get update -qq", check=False)
-        sh("DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-16 postgresql-contrib", check=False, timeout=900)
-    assert pg_ok(), "PostgreSQL 16 install failed"
-    PGBIN = pg_bin()
-
-    # ---- k6 ----
-    if not shutil.which("k6"):
-        v = CFG["K6_VERSION"]
-        sh(f"curl -fsSL https://github.com/grafana/k6/releases/download/v{v}/k6-v{v}-linux-amd64.tar.gz"
-           " | tar -xz -C /usr/local/bin --strip-components=1", timeout=600)
-
-    HOST.update({"Java": sh("java -version 2>&1 | head -1"), "PostgreSQL": sh(f"{PGBIN}/postgres --version"), "k6": sh("k6 version")})
-else:
-    HOST.update({"Docker": sh("docker --version"), "Docker Compose": sh("docker compose version"),
-                 "k6": f"grafana/k6:{CFG['K6_VERSION']} (container)"})
-print(" | ".join(f"{k}: {HOST[k]}" for k in ("Java", "PostgreSQL", "Docker", "Docker Compose", "k6") if k in HOST))
-
-# The load generator opens one notification stream per user plus request sockets.
-try:
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
-except Exception as e:
-    print("ulimit:", e)
-print("RLIMIT_NOFILE =", resource.getrlimit(resource.RLIMIT_NOFILE))
+harness.setup("pip install -q psycopg2-binary pyjwt psutil pandas numpy", k6_version=CFG["K6_VERSION"])
 if ON_KAGGLE:
     # k6 opens loopback connections faster than closed ones leave TIME_WAIT; without this it runs out of local ports
     for kv in ("net.ipv4.ip_local_port_range=1024 65535", "net.ipv4.tcp_tw_reuse=1"):
@@ -157,148 +62,23 @@ if ON_KAGGLE:
         r = subprocess.run(["sysctl", "-w", f"{k}={v}"], text=True, capture_output=True)
         print(kv, "->", "ok" if r.returncode == 0 else "NOT SET: " + (r.stderr or r.stdout).strip())
 
-def git(*args):
-    return subprocess.run(["git", "-C", str(REPO_ROOT), *args], text=True, capture_output=True, check=True).stdout.strip()
-def resolve(ref):
-    # On Kaggle only HL_BRANCH is a local branch; other branches exist only as origin/<ref>.
-    for name in (ref, f"origin/{ref}"):
-        r = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", "-q", f"{name}^{{commit}}"],
-                           text=True, capture_output=True)
-        if r.returncode == 0:
-            return r.stdout.strip()
-    raise RuntimeError(f"Unknown ref {ref!r}: push it, or give a commit")
-SHAS = {ref: resolve(ref) for ref in REFS}
-SCRIPT = REPO_ROOT / "heartlink" / "benchmark" / "simulate_traffic.ts"
+SHAS = {ref: harness.resolve(ref) for ref in REFS}
+SCRIPT = harness.REPO_ROOT / "heartlink" / "benchmark" / "simulate_traffic.ts"
 print(SHAS, f"| {SCRIPT.name} from", "branch " + BRANCH if ON_KAGGLE else "working tree")
-
-# ## 2. Build and stack
-
-import psutil, urllib.request, psycopg2
-
-if ON_KAGGLE:
-    JARS = {}
-    for sha in SHAS.values():
-        jar = Path(f"/tmp/hl_jars/{sha}.jar")
-        if not jar.exists():
-            src = Path(f"/tmp/hl_build/{sha}"); shutil.rmtree(src, ignore_errors=True); src.mkdir(parents=True)
-            sh(f"git -C {REPO_ROOT} archive --format=tar {sha} heartlink | tar -x -C {src}")
-            sh(f"cd {src}/heartlink && chmod +x mvnw && ./mvnw -q -DskipTests package", timeout=2400)
-            jar.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(next((src / "heartlink" / "target").glob("heartlink-*.jar")), jar)
-            shutil.rmtree(src, ignore_errors=True)
-        JARS[sha] = jar
-    print("jars:", {s[:12]: str(j) for s, j in JARS.items()})
-else:
-    def compose(args, **kw): return sh(f"docker compose -f {COMPOSE} {args}", **kw)
-    for sha in SHAS.values():
-        image = f"heartlink-bench:{sha}"
-        if not sh(f"docker images -q {image}"):
-            ctx = Path(f"/tmp/hl_bench/{sha}"); shutil.rmtree(ctx, ignore_errors=True); (ctx / "target").mkdir(parents=True)
-            sh(f"git -C {REPO_ROOT} archive --format=tar {sha} heartlink"
-               " | docker run --rm -i -v hl-bench-m2:/root/.m2 eclipse-temurin:21-jdk sh -c"
-               " 'mkdir /src && tar -x -C /src && cd /src/heartlink && chmod +x mvnw && ./mvnw -q -DskipTests package >&2"
-               " && cat $(ls target/heartlink-*.jar | head -1)'"
-               f" > {ctx}/target/app.jar", timeout=2400)
-            (ctx / "Dockerfile").write_text(git("show", f"{sha}:heartlink/Dockerfile") + "\n")
-            sh(f"docker build -q -t {image} {ctx}", timeout=600)
-            shutil.rmtree(ctx, ignore_errors=True)
-        print("image:", image)
-
-BASE = f"http://127.0.0.1:{CFG['APP_PORT']}"
-PGDATA = Path("/tmp/hl_pgdata")
-APP_PROC = None
-
-def stop_stack():
-    global APP_PROC
-    if not ON_KAGGLE:
-        compose("down -v --remove-orphans", check=False)
-        return
-    if APP_PROC is not None and APP_PROC.poll() is None:
-        APP_PROC.terminate()
-        try: APP_PROC.wait(timeout=30)
-        except subprocess.TimeoutExpired: APP_PROC.kill()
-    APP_PROC = None
-    if (PGDATA / "postmaster.pid").exists():
-        sh(f"su postgres -c '{PGBIN}/pg_ctl -D {PGDATA} -m immediate stop'", check=False)
-    # leftovers from an earlier kernel run of this notebook
-    for cn in psutil.net_connections(kind="inet"):
-        if cn.status == "LISTEN" and cn.laddr.port in (CFG["APP_PORT"], CFG["PG_PORT"]) and cn.pid:
-            psutil.Process(cn.pid).kill()
-
-def save_logs(work):
-    # app.log is written directly on Kaggle; locally both logs come from the containers
-    if ON_KAGGLE:
-        shutil.copy("/tmp/hl_pg.log", work / "postgres.log")
-    else:
-        (work / "app.log").write_text(compose("logs --no-color app", check=False))
-        (work / "postgres.log").write_text(compose("logs --no-color postgres", check=False))
+harness.build(SHAS.values())
 
 def start_stack(sha, log):
-    # fresh database and app for the given commit; returns (app pid, postgres pid)
-    global APP_PROC
-    stop_stack()
-    if ON_KAGGLE:
-        sh("id postgres >/dev/null 2>&1 || useradd -m postgres", check=False)
-        sh(f"rm -rf {PGDATA} && mkdir -p {PGDATA} && chown postgres {PGDATA}")
-        sh(f"su postgres -c '{PGBIN}/initdb -D {PGDATA} -A trust -E UTF8 --no-locale'")
-        sh(f"su postgres -c \"{PGBIN}/pg_ctl -D {PGDATA} -o '-p {CFG['PG_PORT']} -c listen_addresses=127.0.0.1 {CFG['PG_OPTS']}' -l /tmp/hl_pg.log -w start\"", timeout=120)
-        sh(f"su postgres -c '{PGBIN}/createdb -h 127.0.0.1 -p {CFG['PG_PORT']} heartlink'")
-        pg_pid = int((PGDATA / "postmaster.pid").read_text().splitlines()[0])
-        env = dict(os.environ, SPRING_DATASOURCE_URL=f"jdbc:postgresql://127.0.0.1:{CFG['PG_PORT']}/heartlink",
-                   SPRING_DATASOURCE_USERNAME="postgres", SPRING_DATASOURCE_PASSWORD="123456",
-                   JWT_SECRET=JWT_SECRET, SERVER_PORT=str(CFG["APP_PORT"]))
-        APP_PROC = subprocess.Popen(["java", *CFG["JVM_OPTS"].split(), "-jar", str(JARS[sha])], env=env,
-                                    stdout=open(log, "w"), stderr=subprocess.STDOUT)
-        app_pid = APP_PROC.pid
-        alive = lambda: APP_PROC.poll() is None
-        log_tail = lambda: Path(log).read_text(errors="replace")[-3500:]
-    else:
-        os.environ["HL_IMAGE"] = f"heartlink-bench:{sha}"
-        compose("up -d --no-build", timeout=300)   # never build the pinned tag from this checkout
-        def container_pid(svc): return int(sh("docker inspect -f '{{.State.Pid}}' " + compose(f"ps -q {svc}")))
-        app_pid, pg_pid = container_pid("app"), container_pid("postgres")
-        alive = lambda: bool(compose("ps -q --status running app", check=False))
-        log_tail = lambda: compose("logs --no-color --tail 80 app", check=False)
-    need = ("users", "swipes", "matches", "notifications", "messages")
-    t0 = time.time()
-    while True:
-        if not alive():
-            raise RuntimeError("App stopped:\n" + log_tail())
-        if time.time() - t0 > 240:
-            raise RuntimeError("App not ready after 240s:\n" + log_tail())
-        try:
-            if urllib.request.urlopen(BASE + "/v3/api-docs", timeout=2).status == 200:
-                ok = db("select " + ",".join(f"to_regclass('public.{t}') is not null" for t in need), fetch=True)[0]
-                if all(ok): break
-        except Exception:
-            pass
-        time.sleep(2)
+    # fresh database and app for the given commit, with slow statements and lock waits logged; returns (app pid, postgres pid)
+    app_pid, pg_pid = harness.start_stack(sha, log, CFG["PG_OPTS"])
     db("ALTER SYSTEM SET log_min_duration_statement = 100")   # ms
     db("ALTER SYSTEM SET log_lock_waits = on")
     db("SELECT pg_reload_conf()")
-    print(f"App ready after {time.time()-t0:.0f}s (app pid {app_pid}, postgres pid {pg_pid})")
     return app_pid, pg_pid
 
 # ## 3. Helpers and monitor
 
-import jwt
+import psutil, psycopg2
 import numpy as np, pandas as pd
-
-def dsn(): return f"host=127.0.0.1 port={CFG['PG_PORT']} dbname=heartlink user=postgres password=123456"
-
-def db(sql, params=None, fetch=False):
-    conn = psycopg2.connect(dsn())
-    try:
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            cur.execute(sql, params)
-            return cur.fetchall() if fetch else None
-    finally:
-        conn.close()
-
-def token(uid):
-    now = int(time.time())
-    return jwt.encode({"sub": str(uid), "iat": now, "exp": now + 6 * 3600}, JWT_SECRET, algorithm="HS256")
 
 class Monitor(threading.Thread):
     def __init__(self, app_pid, pg_pid, interval=1.0):
@@ -543,37 +323,8 @@ def measure(sha, work, app_pid, pg_pid):
 # `results/report-<time>-<users>u.md`: host, settings, every finished run (valid or not) and, once all runs are valid, the comparison (median [min–max] per commit, Δ against the first commit).
 
 def env_info(ref, sha, run_id):
-    stack = (f"Kaggle: PostgreSQL 16 ({CFG['PG_OPTS']}), java {CFG['JVM_OPTS']} -jar; " + sh("java -version 2>&1 | head -1")
-             if ON_KAGGLE else COMPOSE.read_text())
     return dict(when=time.strftime("%Y-%m-%d %H:%M:%S"), quick_mode=QUICK, ref=ref, commit=sha, run_id=run_id, cfg=CFG,
-                host=HOST, stack=stack, k6_script=SCRIPT.read_text(), postgres=db("select version()", fetch=True)[0][0])
-
-def md_table(df):
-    fmt = lambda v: f"{v:.2f}" if isinstance(v, float) else str(v)
-    return "\n".join(["| " + " | ".join(map(str, df.columns)) + " |", "|" + "---|" * len(df.columns)]
-                     + ["| " + " | ".join(fmt(v) for v in row) + " |" for row in df.itertuples(index=False)])
-
-def med(v): return statistics.median(v)
-def cell(v): return f"{med(v):.2f} [{min(v):.2f}–{max(v):.2f}]"
-def delta(b, c): return f"{(med(c) - med(b)) / med(b) * 100:+.0f}%" if med(b) else "–"
-
-def comparison():
-    by_ref = {ref: [r for r in ALL if r["ref"] == ref] for ref in REFS}
-    base = REFS[0]
-    out = ["| Group | Metric | " + " | ".join(REFS) + " | " + " | ".join(f"Δ {r}" for r in REFS[1:]) + " |",
-           "|---|---" + "|---" * (len(REFS) * 2 - 1) + "|"]
-    first = by_ref[base][0]["rows"]
-    for g, m in dict.fromkeys(zip(first.group, first.metric)):
-        vals = {ref: [float(r["rows"].set_index(["group", "metric"]).value[(g, m)]) for r in by_ref[ref]] for ref in REFS}
-        if m == "err_pct" and max(max(v) for v in vals.values()) == 0:
-            continue
-        out.append(f"| {g} | {m} | " + " | ".join(cell(vals[r]) for r in REFS) + " | "
-                   + " | ".join(delta(vals[base], vals[r]) for r in REFS[1:]) + " |")
-    out += ["", "| Audit (per run) | " + " | ".join(REFS) + " |", "|---" * (len(REFS) + 1) + "|"]
-    for k in dict.fromkeys(k for r in ALL for k in r["audits"].index):
-        out.append(f"| {k} | " + " | ".join(str([int(r["audits"][k]) for r in by_ref[ref]]) if k in by_ref[ref][0]["audits"] else "–"
-                                            for ref in REFS) + " |")
-    return out
+                host=HOST, stack=harness.stack_info(CFG["PG_OPTS"]), k6_script=SCRIPT.read_text(), postgres=db("select version()", fetch=True)[0][0])
 
 def write_report():
     total = RUNS * len(REFS)
@@ -604,7 +355,7 @@ def write_report():
     else:
         out += ["Median [min–max] per commit; Δ against the first commit."
                 + (" Saturated runs are included: the app could not serve their offered load." if any(r["saturated"] for r in ALL) else ""),
-                ""] + comparison()
+                ""] + harness.comparison(ALL, REFS)
     REPORT_PATH.write_text("\n".join(out) + "\n")
 
 # ## 10. Run all commits
@@ -626,8 +377,8 @@ try:
             res = measure(sha, work, app_pid, pg_pid)
             res["rows"].to_csv(work / "metrics.csv", index=False)
             (work / "env.json").write_text(json.dumps(env_info(ref, sha, run_id), indent=2, ensure_ascii=False, default=str))
-            save_logs(work)
-            stop_stack()
+            harness.save_logs(work)
+            harness.stop_stack()
             # one file per run to download from Kaggle; the report stays outside the zip
             shutil.make_archive(str(work), "zip", work.parent, work.name)
             shutil.rmtree(work)
@@ -636,6 +387,6 @@ try:
             if res["invalid"]:
                 raise RuntimeError(f"Invalid run ({res['invalid']}); stopping. Report: {REPORT_PATH}")
 finally:
-    stop_stack()
+    harness.stop_stack()
 print("\nReport:", REPORT_PATH)
 if QUICK: print("!!! QUICK mode: pipeline check only, do not report these numbers.")

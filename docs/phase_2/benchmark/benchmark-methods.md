@@ -5,11 +5,11 @@ Phase 2 uses two benchmark suites. They answer different questions and both are 
 | Suite | Role | Question |
 | --- | --- | --- |
 | User simulation | Primary for optimization PRs | How does a change affect members under realistic mixed traffic? |
-| Scenario stress suite (S1–S7) | Stress, capacity and acceptance | How far does one feature go under maximum pressure? Does it meet NFR-P1–P5? |
+| Scenario stress suite (S1–S8) | Stress, capacity and acceptance | How far does one feature go under maximum pressure? Does it meet NFR-P1–P5? |
 
 ## User simulation
 
-Code: `heartlink/benchmark/bench.py` (setup, seed, runs, report) and `simulate_traffic.ts` (k6 user model). Run locally with `python bench.py`, or on Kaggle with `bench.ipynb`. Baseline: [liked-first baseline](liked-first-baseline.md).
+Code: `heartlink/benchmark/bench.py` (seed, runs, report) and `simulate_traffic.ts` (k6 user model), on `harness.py` (setup, build, stack). Run locally with `python bench.py`, or on Kaggle with `bench.ipynb`. Baseline: [liked-first baseline](liked-first-baseline.md).
 
 **Seed.** 50,000 users. Active users are IDs `1..HL_USERS` (default 2,000). Each active user has 3 active matches with 20 messages each, and a PASS history on IDs `1..H`, with H log-uniform in 0–20,000.
 
@@ -34,9 +34,9 @@ With `HL_TARGETS=hot`, 20% of swipes go to the 20 highest user IDs (Zipf 1.2), w
 
 **Limits.** The model is a documented assumption, not measured member behavior (NFR-R5). App, database and load generator share one machine. Results describe one load level, not a capacity ceiling.
 
-## Scenario stress suite (S1–S7)
+## Scenario stress suite (S1–S8)
 
-Code: `heartlink/benchmark/bench.ipynb` on `main-phase-2`; the version used for the [Issue #3 baseline report](benchmark-baseline-report.md) is `heartlink_kaggle_bench.ipynb` at `1080aea`.
+Code: `heartlink/benchmark/stress.py` on `harness.py`, ported from `heartlink_kaggle_bench.ipynb` at `d1d353d` with the same scenarios, levels and driver. Run locally with `python stress.py`, or on Kaggle with `stress_bench.ipynb`; `HL_SCENARIOS` picks scenarios (default all). The version used for the [Issue #3 baseline report](benchmark-baseline-report.md) is `heartlink_kaggle_bench.ipynb` at `1080aea` (S1–S7).
 
 | Scenario | Measures |
 | --- | --- |
@@ -47,8 +47,9 @@ Code: `heartlink/benchmark/bench.ipynb` on `main-phase-2`; the version used for 
 | S5 | Notification stream delay and loss at 100–3,000 connections |
 | S6 | Mixed sessions: recommendations, then swiping the first 5 recommended profiles, 8–64 clients |
 | S7 | Chat: spread vs single-match sends, history size, polling load, sends racing unmatch |
+| S8 | Rate limiter on vs off: normal, burst and sustained traffic (Phase 2, #17) |
 
-Each level runs closed loop (N clients send back to back) for 30 s after a 5 s warm-up, on 50,000 seeded users, 3 runs per commit.
+Each level runs closed loop (N clients send back to back) for 30 s after a 5 s warm-up, on 50,000 seeded users, 3 runs per commit with commits alternating. S1–S7 run with the rate limiter off.
 
 **Strengths.** Each scenario isolates one problem, so a regression points at its cause. It finds capacity ceilings and worst cases, and S3, S7d check race correctness directly. NFR-P1–P5 are defined on these scenarios.
 
@@ -63,7 +64,7 @@ Each level runs closed loop (N clients send back to back) for 30 s after a 5 s w
 
 ## Side by side
 
-| | Stress suite (S1–S7) | User simulation |
+| | Stress suite (S1–S8) | User simulation |
 | --- | --- | --- |
 | Load model | Closed loop, back to back | Open loop, scheduled per user |
 | Traffic | One flow per scenario | All flows at once |
