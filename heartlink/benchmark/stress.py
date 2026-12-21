@@ -12,7 +12,7 @@
 # - Results: one zip per run, `results/<time>-<ref>-<label>.zip`, and one report per execution, `results/report-<time>-<label>.md`,
 #   rewritten after every run.
 
-import os, sys, json, time, random, shutil, threading, asyncio, uuid
+import os, sys, json, time, random, shutil, threading, asyncio
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # runpy (stress_bench.ipynb) does not put this folder on the path
@@ -215,7 +215,9 @@ def smoke():
     assert ur.urlopen(req).status == 200
     req = ur.Request(BASE + "/api/v1/recommendations?limit=5", headers={"Authorization": "Bearer " + token(1)})
     assert ur.urlopen(req).status == 200
-    print(f"OK: real login {login_ms:.0f} ms (BCrypt, first call), self-signed JWT accepted.")
+    global INT_KEYS
+    INT_KEYS = harness.int_chat_keys()
+    print(f"OK: real login {login_ms:.0f} ms (BCrypt, first call), self-signed JWT accepted. Chat keys:", "int" if INT_KEYS else "uuid")
 
 # ## 2. Seed data
 # Id layout (N_USERS = 50,000):
@@ -538,8 +540,8 @@ def chat_matches():
         print(f"S7: {M} matches | spread={len(CHAT['SPREAD'])} hist={n_hist} cancel={len(CHAT['CANCEL_SET'])}")
     return CHAT
 
-# chat sends need a fresh idempotency_key since #15; older commits ignore the field
-def msg_body(): return {"content": "xin chào " + "x" * 40, "idempotency_key": str(uuid.uuid4())}
+# chat sends need a fresh idempotency_key since #15 (UUID; 32-bit integer since #36); older commits ignore the field
+def msg_body(): return {"content": "xin chào " + "x" * 40, "idempotency_key": harness.chat_key(INT_KEYS)}
 
 def send_worker_for(matches):
     async def w(sess, rec, rng, i):
@@ -735,7 +737,7 @@ async def _run_s8_trial(trial_idx, rate_limit_enabled, rl_users, rl_matches):
             out = []
             for k in range(n):
                 out.append(await _rl_call(sess, "POST", f"/api/v1/matches/{m_norm}/messages", u_norm_m,
-                                          {"content": f"synthetic-normal-{trial_idx}-{k}", "idempotency_key": str(uuid.uuid4())}))
+                                          {"content": f"synthetic-normal-{trial_idx}-{k}", "idempotency_key": harness.chat_key(INT_KEYS)}))
                 if k + 1 < n: await asyncio.sleep(step)
             return out
         await measure("RL-1b_normal_message", normal_msg, is_normal=True)
@@ -771,7 +773,7 @@ async def _run_s8_trial(trial_idx, rate_limit_enabled, rl_users, rl_matches):
                 out = []
                 for k in range(12):
                     out.append(await _rl_call(sess, "POST", f"/api/v1/matches/{m_ab}/messages", u_ab_m,
-                                              {"content": f"synthetic-burst-{trial_idx}-{k}", "idempotency_key": str(uuid.uuid4())}))
+                                              {"content": f"synthetic-burst-{trial_idx}-{k}", "idempotency_key": harness.chat_key(INT_KEYS)}))
                     await asyncio.sleep(0.05)
                 return out
             await measure("RL-3b_burst_abuse_message", burst_msg)
@@ -791,7 +793,7 @@ async def _run_s8_trial(trial_idx, rate_limit_enabled, rl_users, rl_matches):
                     out = []
                     for k in range(24):
                         out.append(await _rl_call(sess, "POST", f"/api/v1/matches/{m_iso}/messages", u_sus_m,
-                                                  {"content": f"synthetic-sustained-{trial_idx}-{k}", "idempotency_key": str(uuid.uuid4())}))
+                                                  {"content": f"synthetic-sustained-{trial_idx}-{k}", "idempotency_key": harness.chat_key(INT_KEYS)}))
                         await asyncio.sleep(2.40)
                     return out
                 await measure("RL-2b_sustained_abuse_message", sustained_msg)

@@ -184,6 +184,7 @@ def run_k6(work, seeded, app_pid, pg_pid):
                  hot_zipf=CFG["HOT_ZIPF"], max_inflight=math.ceil(CFG["MAX_INFLIGHT"] / min(CFG["K6_WORKERS"], USERS))),
         tokens={u: token(u) for u in range(1, USERS + 1)},
         refresh=seeded["refresh"], chats=seeded["chats"], hist_before=seeded["hist_before"],
+        int_keys=harness.int_chat_keys(),
     )
     (work / "seed.json").write_text(json.dumps(seed_doc))
     shutil.copy(SCRIPT, work / SCRIPT.name)
