@@ -16,7 +16,7 @@ order by u.id limit 20
 
 -- findLikers
 select u.* from swipes s join users u on u.id = s.swiper_id
-where s.target_id = :me and s.action = 'LIKE'
+where s.target_id = :me and s.action = 'LIKE' and not s.swiped_back
   and not exists (select 1 from swipes m where m.swiper_id = :me and m.target_id = s.swiper_id)
 order by s.created_at, s.swiper_id limit 20
 ```
@@ -50,9 +50,32 @@ S1, Kaggle, 8 clients, run 1 (`vinh/issue-27`):
 | 5,000 | 90% | 13 | 712 ms |
 
 - A partial index `swipes (target_id, created_at) WHERE action = 'LIKE'` is used but changes throughput by under 3% at most levels: it removes PASS rows, not answered likers. Not adopted.
-- EXPLAIN shows 6–11 ms for `findLikers` where PostgreSQL spends about 100 ms per request; the app's prepared statement may run a different plan. Tracked in #38.
+- EXPLAIN shows 6–11 ms where PostgreSQL spends about 100 ms per request: after a few runs the app's prepared statement switches to a generic plan, made for an average user (about 10 incoming likes, 210 swipes). It loads all the caller's swipes and compares every incoming like against every one of them: 806,875 comparisons and 42 ms at 5,000 likes, 50% answered, against 4 ms with the per-user plan EXPLAIN shows.
 
-## Id cursor (#27, branch `vinh/issue-27`)
+## Swiped-back flag (#38)
+
+- `swipes.swiped_back`, on a LIKE: the target has swiped the swiper.
+- `SwipeRepository.record` sets it in the swipe's statement: on a new like if the target already swiped, and on the target's like when answering it.
+- Partial index `ix_swipes_pending_likes` on `(target_id, created_at) WHERE action = 'LIKE' AND NOT swiped_back`: answered likes leave it, so `findLikers` reads about 20 rows whatever the share answered, and the generic plan only compares those against the caller's swipes.
+- A like and its answer committing at the same time can leave the flag false; `findLikers` keeps its `not exists` check, so that costs one extra row, never a wrong result.
+
+Local, same S1 data, 8 clients, `main-phase-2` vs #38:
+
+| Incoming likes, answered | Before | After |
+|---|---|---|
+| 5,000, 0% | 2,997 rps, p95 3.8 ms | 3,001 rps, p95 3.8 ms |
+| 1,000, 50% | 2,005 rps, SQL 1.2 ms | 2,914 rps, SQL 0.19 ms |
+| 5,000, 50% | 135 rps, p95 76 ms, SQL 55 ms | 2,043 rps, p95 5.7 ms, SQL 1.3 ms |
+| 5,000, 90% | 45 rps, p95 187 ms, SQL 172 ms | 1,396 rps, p95 8.5 ms, SQL 2.3 ms |
+
+A database created before #38 gets the column and index from `ddl-auto=update`, but its old likes stay `false` (correct, just not faster) until backfilled once:
+
+```sql
+UPDATE swipes l SET swiped_back = true FROM swipes r
+WHERE l.action = 'LIKE' AND r.swiper_id = l.target_id AND r.target_id = l.swiper_id;
+```
+
+## Id cursor (#27)
 
 - The response adds `next_after`: the last id served from the id-ordered list (likers do not move it).
 - The client sends it back: `GET /recommendations?after=<next_after>`.

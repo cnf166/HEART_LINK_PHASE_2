@@ -236,7 +236,7 @@ def smoke():
 # swiped exactly 1…H. This is the realistic and the worst case.
 
 def seed():
-    global L, T_MAX, S1_LEVELS, S1_PROBES, S1_LIKES
+    global L, T_MAX, S1_LEVELS, S1_PROBES, S1_LIKES, SWIPED_BACK
     N = CFG["N_USERS"]
     def rng_ids(a, b): return (int(a * N) + 1, int(b * N))
     L = dict(targets=rng_ids(0.0, 0.4), pool=rng_ids(0.4, 0.6), s3=rng_ids(0.6, 0.8), s1=rng_ids(0.8, 0.9), s5=rng_ids(0.9, 1.0))
@@ -284,6 +284,11 @@ def seed():
         if answered:
             db('''INSERT INTO swipes(swiper_id,target_id,action,created_at)
                   SELECT p, 2 * k, 'PASS', now() FROM unnest(%s::bigint[]) p CROSS JOIN generate_series(1,%s) k''', (ids, answered))
+    # commits with swipes.swiped_back (#38) set it on every swipe; these raw inserts bypass the app, so set it here
+    SWIPED_BACK = db("select count(*) from information_schema.columns where table_name = 'swipes' and column_name = 'swiped_back'", fetch=True)[0][0] > 0
+    if SWIPED_BACK:
+        db('''UPDATE swipes l SET swiped_back = true FROM swipes r
+              WHERE l.action = 'LIKE' AND r.swiper_id = l.target_id AND r.target_id = l.swiper_id''')
     db("ANALYZE")
     print("users, swipes:", db("select (select count(*) from users), (select count(*) from swipes)", fetch=True)[0])
 
@@ -311,10 +316,12 @@ select u.* from users u
 where u.id > %s and u.id <> %s and not exists (select 1 from swipes s where s.swiper_id = %s and s.target_id = u.id)
 order by u.id limit 20'''
 
-# findLikers (Phase 2); on commits without it this still measures the query on the same data
+# findLikers (Phase 2); on commits without it this still measures the query on the same data. {pending} is the
+# swiped_back filter on commits that have it (#38). EXPLAIN plans with the literal ids, while the app's prepared
+# statement may switch to a generic plan; compare with the measured latency.
 LIKERS_SQL = '''EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
 select u.* from swipes s join users u on u.id = s.swiper_id
-where s.target_id = %s and s.action = 'LIKE'
+where s.target_id = %s and s.action = 'LIKE'{pending}
   and not exists (select 1 from swipes m where m.swiper_id = %s and m.target_id = s.swiper_id)
 order by s.created_at, s.swiper_id limit 20'''
 
@@ -333,7 +340,7 @@ def s1_level(scenario, level, probes, tag, extra, after=0):
     async def w(sess, rec, rng, i):
         await call(sess, rec, "GET /recommendations", "GET", f"/api/v1/recommendations?limit=20&after={after}", rng.choice(probes), tag=tag)
     db_ms, db_blocks = explain_probe(RECO_SQL, (after, probes[0], probes[0]), f"plan_S1_{level}_reco.json")
-    likers_ms, likers_blocks = explain_probe(LIKERS_SQL, (probes[0], probes[0]), f"plan_S1_{level}_likers.json")
+    likers_ms, likers_blocks = explain_probe(LIKERS_SQL.format(pending=" and not s.swiped_back" if SWIPED_BACK else ""), (probes[0], probes[0]), f"plan_S1_{level}_likers.json")
     _, res = run_step(scenario, level, CFG["S1_CONC"], w, extra=dict(
         extra, db_exec_ms=db_ms, db_blocks=db_blocks, likers_exec_ms=likers_ms, likers_blocks=likers_blocks))
     return res
