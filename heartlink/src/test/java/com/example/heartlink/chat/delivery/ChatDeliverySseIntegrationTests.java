@@ -1,5 +1,7 @@
 package com.example.heartlink.chat.delivery;
 
+import java.util.concurrent.ThreadLocalRandom;
+
 import com.example.heartlink.chat.ChatService;
 import com.example.heartlink.chat.dto.SendMessageRequest;
 import com.example.heartlink.common.security.JwtService;
@@ -35,7 +37,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -84,7 +85,6 @@ class ChatDeliverySseIntegrationTests {
         registry.shutdown();
         jdbc.update("delete from refresh_tokens");
         jdbc.update("delete from notifications");
-        jdbc.update("delete from chat_idempotency_keys");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
         jdbc.update("delete from pair_likes");
@@ -122,7 +122,7 @@ class ChatDeliverySseIntegrationTests {
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
         try {
             tx.executeWithoutResult(status -> {
-                chatService.send(userA, matchId, new SendMessageRequest("rolled-back-secret", UUID.randomUUID()));
+                chatService.send(userA, matchId, new SendMessageRequest("rolled-back-secret", ThreadLocalRandom.current().nextInt()));
                 status.setRollbackOnly();
             });
         } catch (RuntimeException ignored) {
@@ -130,7 +130,7 @@ class ChatDeliverySseIntegrationTests {
         }
 
         // Send a committed message on match 1 -> both sender's 2nd device AND recipient receive pure hint
-        UUID key1 = UUID.randomUUID();
+        int key1 = ThreadLocalRandom.current().nextInt();
         HttpResponse<String> sent = sendMessage(userA, matchId, "top-secret-chat-body", key1);
         assertThat(sent.statusCode()).isEqualTo(201);
         long committedId = JSON.readTree(sent.body()).get("id").asLong();
@@ -399,17 +399,17 @@ class ChatDeliverySseIntegrationTests {
     }
 
     private HttpResponse<String> sendMessage(Long senderId, Long matchId, String content) throws Exception {
-        return sendMessage(senderId, matchId, content, UUID.randomUUID());
+        return sendMessage(senderId, matchId, content, ThreadLocalRandom.current().nextInt());
     }
 
-    private HttpResponse<String> sendMessage(Long senderId, Long matchId, String content, UUID idempotencyKey)
+    private HttpResponse<String> sendMessage(Long senderId, Long matchId, String content, int idempotencyKey)
             throws Exception {
         return http.send(
                 HttpRequest.newBuilder(uri("/api/v1/matches/" + matchId + "/messages"))
                         .header("Authorization", "Bearer " + jwt.issue(senderId))
                         .header("Content-Type", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofString(
-                                "{\"content\":\"" + content + "\",\"idempotency_key\":\"" + idempotencyKey + "\"}"))
+                                "{\"content\":\"" + content + "\",\"idempotency_key\":" + idempotencyKey + "}"))
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
     }

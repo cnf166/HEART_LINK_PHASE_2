@@ -2,10 +2,10 @@
 
 import asyncio
 import json
+import os
 import random
 import time
 import urllib.request
-import uuid
 
 from issue9_metrics import account_requests
 from issue11_metrics import compute_visibility_metrics, reconcile_chat_delivery
@@ -176,7 +176,7 @@ def run_driver_sync_sanity(*, base_url, strategy, match_id, sender_token, recipi
         t_send = time.monotonic_ns()
         status, body, _ = _urllib_json(
             "POST", f"{base}/api/v1/matches/{match_id}/messages", sender_token,
-            payload={"content": f"sanity-{strategy}-{i}", "idempotency_key": str(uuid.uuid4())},
+            payload={"content": f"sanity-{strategy}-{i}", "idempotency_key": int.from_bytes(os.urandom(4), "big", signed=True)},
         )
         if status != 201:
             raise RuntimeError(f"send failed with status {status}")
@@ -499,7 +499,7 @@ async def run_async_chat_workload(
     async def send_one(session, match_row, seq, counted):
         match_id = int(match_row["match_id"])
         token = tokens[str(match_row["sender_id"])]
-        payload = {"content": f"i11-{seed}-{seq}-" + "x" * 24, "idempotency_key": str(uuid.uuid4())}
+        payload = {"content": f"i11-{seed}-{seq}-" + "x" * 24, "idempotency_key": int.from_bytes(os.urandom(4), "big", signed=True)}
         t_start_ns = time.monotonic_ns()
         if counted:
             send_ops["started"] += 1

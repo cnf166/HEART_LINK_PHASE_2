@@ -176,7 +176,7 @@ function dispatch(s, kind, t, r) {
             if (s.chat !== null) call('chat_poll', t, 'GET', `/api/v1/matches/${s.chat}/messages?limit=20`, s.uid, null, [200, 404]);
             return;
         case 'send':
-            if (s.chat !== null) call('chat_send', t, 'POST', `/api/v1/matches/${s.chat}/messages`, s.uid, { content: 'hello ' + 'x'.repeat(40), idempotency_key: crypto.randomUUID() }, [201, 404]);
+            if (s.chat !== null) call('chat_send', t, 'POST', `/api/v1/matches/${s.chat}/messages`, s.uid, { content: 'hello ' + 'x'.repeat(40), idempotency_key: Math.floor(Math.random() * 2 ** 32) - 2 ** 31 }, [201, 404]);
             return;
         case 'matches': call('matches', t, 'GET', '/api/v1/matches?limit=20&offset=0', s.uid, null, [200]); return;
         case 'notifications': call('notifications', t, 'GET', '/api/v1/notifications?limit=20', s.uid, null, [200]); return;

@@ -1,5 +1,7 @@
 package com.example.heartlink.chat.experimental;
 
+import java.util.concurrent.ThreadLocalRandom;
+
 import com.example.heartlink.common.security.JwtAuthFilter;
 import com.example.heartlink.common.security.JwtService;
 import com.example.heartlink.entity.User;
@@ -20,7 +22,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
-import java.util.UUID;
 import java.util.LinkedHashSet;
 import java.util.List;
 
@@ -64,7 +65,6 @@ class ChatCursorApiTests {
         mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(filter).build();
         jdbc.update("delete from refresh_tokens");
         jdbc.update("delete from notifications");
-        jdbc.update("delete from chat_idempotency_keys");
         jdbc.update("delete from messages");
         jdbc.update("delete from matches");
         jdbc.update("delete from pair_likes");
@@ -103,7 +103,7 @@ class ChatCursorApiTests {
             String body = mvc.perform(post(sendPath)
                             .header("Authorization", auth(i % 2 == 1 ? userA : userB))
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"msg-" + i + "\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                            .content("{\"content\":\"msg-" + i + "\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                     .andExpect(status().isCreated())
                     .andReturn().getResponse().getContentAsString();
             committedIds.add(JSON.readTree(body).get("id").asLong());
@@ -162,7 +162,7 @@ class ChatCursorApiTests {
             String body = mvc.perform(post(prodPath)
                             .header("Authorization", auth(userA))
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"hist-" + i + "\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                            .content("{\"content\":\"hist-" + i + "\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                     .andExpect(status().isCreated())
                     .andReturn().getResponse().getContentAsString();
             ids.add(JSON.readTree(body).get("id").asLong());
@@ -204,7 +204,7 @@ class ChatCursorApiTests {
         String body = mvc.perform(post(prodPath)
                         .header("Authorization", auth(userA))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"secret-match-1\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                        .content("{\"content\":\"secret-match-1\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         long msgId = JSON.readTree(body).get("id").asLong();

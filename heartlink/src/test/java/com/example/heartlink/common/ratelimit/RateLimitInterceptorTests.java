@@ -1,5 +1,7 @@
 package com.example.heartlink.common.ratelimit;
 
+import java.util.concurrent.ThreadLocalRandom;
+
 import com.example.heartlink.auth.AuthController;
 import com.example.heartlink.auth.AuthService;
 import com.example.heartlink.auth.dto.TokenResponse;
@@ -28,7 +30,6 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.time.Clock;
-import java.util.UUID;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -155,7 +156,7 @@ class RateLimitInterceptorTests {
                     return mvc.perform(post("/api/v1/matches/" + matchId + "/messages")
                                     .header("Authorization", bearer(1L))
                                     .contentType(MediaType.APPLICATION_JSON)
-                                    .content("{\"content\":\"hello\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                                    .content("{\"content\":\"hello\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                             .andReturn().getResponse().getStatus();
                 }));
             }
@@ -185,7 +186,7 @@ class RateLimitInterceptorTests {
         mvc.perform(post("/api/v1/matches/10/messages")
                         .header("Authorization", bearer(5L))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"after spam\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                        .content("{\"content\":\"after spam\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.error.code").value("RATE_LIMIT_EXCEEDED"));
 
@@ -206,7 +207,7 @@ class RateLimitInterceptorTests {
             mvc.perform(post("/api/v1/matches/10/messages")
                             .header("Authorization", bearer(1L))
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"hi\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                            .content("{\"content\":\"hi\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                     .andExpect(status().isCreated());
         }
 
@@ -268,7 +269,7 @@ class RateLimitInterceptorTests {
                                     .with(req -> { req.setRemoteAddr("127.0.0.1"); return req; })
                                     .header("Authorization", bearer(1L))
                                     .contentType(MediaType.APPLICATION_JSON)
-                                    .content("{\"content\":\"spam\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                                    .content("{\"content\":\"spam\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                             .andReturn().getResponse().getStatus();
                     if (st == 429) rej++;
                 }
@@ -282,7 +283,7 @@ class RateLimitInterceptorTests {
                                     .with(req -> { req.setRemoteAddr("127.0.0.1"); return req; })
                                     .header("Authorization", bearer(2L))
                                     .contentType(MediaType.APPLICATION_JSON)
-                                    .content("{\"content\":\"ok\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                                    .content("{\"content\":\"ok\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                             .andReturn().getResponse().getStatus();
                     if (st == 429) rej++;
                 }
@@ -299,7 +300,7 @@ class RateLimitInterceptorTests {
             mvc.perform(post("/api/v1/matches/10/messages")
                             .header("Authorization", bearer(7L))
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"content\":\"hi\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                            .content("{\"content\":\"hi\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                     .andExpect(status().isCreated());
         }
 
@@ -307,7 +308,7 @@ class RateLimitInterceptorTests {
         MvcResult rejected = mvc.perform(post("/api/v1/matches/10/messages")
                         .header("Authorization", bearer(7L))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"too soon\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                        .content("{\"content\":\"too soon\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                 .andExpect(status().isTooManyRequests())
                 .andReturn();
 
@@ -318,7 +319,7 @@ class RateLimitInterceptorTests {
         mvc.perform(post("/api/v1/matches/10/messages")
                         .header("Authorization", bearer(7L))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"content\":\"recovered\",\"idempotency_key\":\"" + UUID.randomUUID() + "\"}"))
+                        .content("{\"content\":\"recovered\",\"idempotency_key\":" + ThreadLocalRandom.current().nextInt() + "}"))
                 .andExpect(status().isCreated());
     }
 }
