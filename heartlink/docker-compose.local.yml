@@ -2,6 +2,7 @@
 # Default: builds the app from this checkout (run `./mvnw -DskipTests package` first).
 # HL_IMAGE: runs a prebuilt image instead, e.g. heartlink-bench:<sha> from benchmark/harness.py.
 # HL_PG_OPTS: PostgreSQL settings (each suite passes its own); RATE_LIMIT_ENABLED: the app's rate limiter (default on).
+# CHAT_DELIVERY_SSE_ENABLED: the chat hint stream (default off).
 name: heartlink-local
 
 services:
@@ -36,6 +37,7 @@ services:
       JWT_SECRET: heartlink-bench-secret-0123456789abcdef
       SERVER_PORT: "8080"
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      CHAT_DELIVERY_SSE_ENABLED: ${CHAT_DELIVERY_SSE_ENABLED:-false}
     ports:
       - "127.0.0.1:8080:8080"
     cpuset: "0-3"
