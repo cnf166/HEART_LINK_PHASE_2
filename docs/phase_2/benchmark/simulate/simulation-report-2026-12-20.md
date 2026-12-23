@@ -1,6 +1,6 @@
 # User Simulation Report, 2026-12-20
 
-Phase 2 so far (`vinh/master`, `f40533d`) against the [liked-first baseline](../liked-first-baseline.md) (`7452e03`), using the [user simulation](../benchmark-methods.md#user-simulation) in hot-profile mode.
+Phase 2 so far (`vinh/master`, `f40533d`) against the [liked-first baseline](../liked-first-baseline.md) (`7452e03`), using the [user simulation](../benchmark-methods.md#mô-phỏng-người-dùng) in hot-profile mode.
 
 ## Summary
 

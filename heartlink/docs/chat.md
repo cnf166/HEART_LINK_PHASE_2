@@ -9,7 +9,7 @@ POST /api/v1/matches/42/messages
 Authorization: Bearer <access_token>
 Content-Type: application/json
 
-{ "content": "Chào bạn!", "idempotency_key": "3f2b8c1e-5d4a-4e9b-9c7f-1a2b3c4d5e6f" }
+{ "content": "Chào bạn!", "idempotency_key": 1839204417 }
 ```
 
 Response `201`:
@@ -25,7 +25,7 @@ Response `201`:
 
 Nội dung không được rỗng hoặc chỉ chứa khoảng trắng, tối đa 2.000 ký tự Java. Backend lấy người gửi từ JWT. Gửi tin giữ khoá bản ghi match đến lúc transaction kết thúc; unmatch dùng cùng bản ghi nên phải chờ thao tác gửi hoàn tất hoặc ngược lại. Nếu unmatch hoàn tất trước, request gửi sau sẽ bị từ chối.
 
-`idempotency_key` là UUID ngẫu nhiên (v4, ví dụ `crypto.randomUUID()`) do client tạo mới cho mỗi tin và dùng lại khi gửi lại chính tin đó, bắt buộc. Backend lưu nó trong bảng `chat_idempotency_keys` (theo người gửi) cùng transaction với tin nhắn. Trong ít nhất 24 giờ, gửi lại cùng key và cùng nội dung, cùng match trả `201` với đúng tin đã lưu, không tạo tin mới. Cùng key nhưng khác nội dung hoặc khác match trả `409 IDEMPOTENCY_KEY_CONFLICT`. Key cũ hơn 24 giờ bị xoá mỗi giờ.
+`idempotency_key` là số nguyên 32-bit ngẫu nhiên do client tạo mới cho mỗi tin và dùng lại khi gửi lại chính tin đó, bắt buộc. Backend giữ key trong bộ nhớ (theo người gửi) trong 2 phút. Trong thời gian đó, gửi lại cùng key, cùng nội dung, cùng match trả `201` với đúng tin đã lưu, không tạo tin mới. Cùng key nhưng khác nội dung hoặc khác match trả `409 IDEMPOTENCY_KEY_CONFLICT`. Gửi lại sau 2 phút hoặc sau khi app khởi động lại có thể tạo tin trùng. Chi tiết: [chat-retry-dedup.md](../../docs/phase_2/design/chat-retry-dedup.md).
 
 ## Đọc lịch sử
 

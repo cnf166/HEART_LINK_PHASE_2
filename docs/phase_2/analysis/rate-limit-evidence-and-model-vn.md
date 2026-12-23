@@ -9,7 +9,7 @@
 - [ChatController.java](../../../heartlink/src/main/java/com/example/heartlink/chat/ChatController.java) và [ChatService.java](../../../heartlink/src/main/java/com/example/heartlink/chat/ChatService.java)
 - [JwtAuthFilter.java](../../../heartlink/src/main/java/com/example/heartlink/common/security/JwtAuthFilter.java) và [CurrentUser.java](../../../heartlink/src/main/java/com/example/heartlink/common/security/CurrentUser.java)
 - [GlobalExceptionHandler.java](../../../heartlink/src/main/java/com/example/heartlink/common/error/GlobalExceptionHandler.java) và [ApiError.java](../../../heartlink/src/main/java/com/example/heartlink/common/error/ApiError.java)
-- [heartlink_kaggle_bench.ipynb](../../../heartlink/benchmark/heartlink_kaggle_bench.ipynb) (`CFG`, `S2`, `S4`, `S6`, `S7`)
+- [heartlink_kaggle_bench.ipynb](https://github.com/cnf166/HEART_LINK_PHASE_2/blob/1080aea8722c4a0d8efeedb9fc90ac4e31c73f6d/heartlink/benchmark/heartlink_kaggle_bench.ipynb) (`CFG`, `S2`, `S4`, `S6`, `S7`)
 - [seed.sql](../../../heartlink/seed/seed.sql)
 - [RFC 9110 §10.2.3 (`Retry-After`)](https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3)
 
@@ -31,7 +31,7 @@
 ### 1.2 Những gì repository không thể chứng minh (giới hạn rõ ràng)
 
 1. **Tần suất request và mức burst thực tế của con người:** Vì không có telemetry production hay log phiên người dùng, repository này không thể xác định các mức p50/p95/p99 thực tế về tốc độ swipe hay gửi tin nhắn của mỗi thành viên, quy luật theo khung giờ trong ngày, hay phân phối hành vi lạm dụng ngoài thực tế.
-2. **Benchmark Kaggle KHÔNG PHẢI là bằng chứng về người dùng thật:** [heartlink_kaggle_bench.ipynb](../../../heartlink/benchmark/heartlink_kaggle_bench.ipynb) (`CFG`, `SEED=42`, `N_USERS=50_000`) chạy các trình tạo tải giả lập không có thời gian nghỉ (`zero-think-time`) (`S2_swipe_uniform` với 1–64 client, `S4` Zipf 1.2 với 32 client, `S6_mixed_sessions` lặp 1 lần lấy gợi ý + 5 lần swipe liên tiếp ngay lập tức, và `S7a`/`S7b` với 32 client) đặt cùng trên một máy qua loopback (`127.0.0.1`). Các con số này đo thông lượng/độ trễ của server dưới tải đồng thời giả lập, **không phải** hành vi của con người.
+2. **Benchmark Kaggle KHÔNG PHẢI là bằng chứng về người dùng thật:** [heartlink_kaggle_bench.ipynb](https://github.com/cnf166/HEART_LINK_PHASE_2/blob/1080aea8722c4a0d8efeedb9fc90ac4e31c73f6d/heartlink/benchmark/heartlink_kaggle_bench.ipynb) (`CFG`, `SEED=42`, `N_USERS=50_000`) chạy các trình tạo tải giả lập không có thời gian nghỉ (`zero-think-time`) (`S2_swipe_uniform` với 1–64 client, `S4` Zipf 1.2 với 32 client, `S6_mixed_sessions` lặp 1 lần lấy gợi ý + 5 lần swipe liên tiếp ngay lập tức, và `S7a`/`S7b` với 32 client) đặt cùng trên một máy qua loopback (`127.0.0.1`). Các con số này đo thông lượng/độ trễ của server dưới tải đồng thời giả lập, **không phải** hành vi của con người.
 3. **Ghi chú về yêu cầu (đối chiếu với [requirements.md](./requirements.md)):** `requirements.md` định nghĩa `BR-9`, `FR-14`, và `NFR-R1`–`NFR-R4` (không có `NFR-R5` trong `requirements.md`; cũng lưu ý một điểm chưa đồng bộ nhỏ ở dòng 79 của `requirements.md` ghi "Phase 2 only adds FR-12 and FR-13" dù dòng 96 đã thêm `FR-14 *(new)*`). Tài liệu này bám sát `BR-9`, `FR-14`, và `NFR-R1`–`NFR-R4` mà không viết lại `requirements.md`.
 
 ### 1.3 Bằng chứng thực tế vs. Giả định tổng hợp
