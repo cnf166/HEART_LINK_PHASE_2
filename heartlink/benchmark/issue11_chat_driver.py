@@ -239,10 +239,12 @@ async def run_async_chat_workload(
     on_warmup_start=None,
     on_measure_start=None,
     on_measure_end=None,
+    api="/api/v1/experimental",
 ):
     """Execute one Issue #11 chat workload trial using aiohttp across 200 or 1,000 open chats.
 
     `matches` is a list of dicts: `{"match_id", "sender_id", "recipient_id", "initial_last_seen_id"}`.
+    `api` is the prefix of the cursor and stream endpoints: the prototype's, or `/api/v1` for the production ones.
     """
     import aiohttp
 
@@ -308,7 +310,7 @@ async def run_async_chat_workload(
             while True:
                 cursor = state.last_seen_id
                 while True:
-                    url = f"{base}/api/v1/experimental/matches/{match_id}/messages?after={cursor}&limit=50"
+                    url = f"{base}{api}/matches/{match_id}/messages?after={cursor}&limit=50"
                     counted = measure_active[0]
                     if counted:
                         poll_ops["scheduled"] += 1
@@ -405,7 +407,7 @@ async def run_async_chat_workload(
     async def sse_worker(session, recipient_id, index):
         token = tokens[str(recipient_id)]
         match_ids = by_recipient[recipient_id]
-        url = f"{base}/api/v1/experimental/chat/stream"
+        url = f"{base}{api}/chat/stream"
         headers = {"Authorization": f"Bearer {token}", "Accept": "text/event-stream"}
         disc_event = disconnect_events[index]
         attempt = 0

@@ -9,7 +9,7 @@
 - [ChatController.java](../../../heartlink/src/main/java/com/example/heartlink/chat/ChatController.java) and [ChatService.java](../../../heartlink/src/main/java/com/example/heartlink/chat/ChatService.java)
 - [JwtAuthFilter.java](../../../heartlink/src/main/java/com/example/heartlink/common/security/JwtAuthFilter.java) and [CurrentUser.java](../../../heartlink/src/main/java/com/example/heartlink/common/security/CurrentUser.java)
 - [GlobalExceptionHandler.java](../../../heartlink/src/main/java/com/example/heartlink/common/error/GlobalExceptionHandler.java) and [ApiError.java](../../../heartlink/src/main/java/com/example/heartlink/common/error/ApiError.java)
-- [heartlink_kaggle_bench.ipynb](../../../heartlink/benchmark/heartlink_kaggle_bench.ipynb) (`CFG`, `S2`, `S4`, `S6`, `S7`)
+- [heartlink_kaggle_bench.ipynb](https://github.com/cnf166/HEART_LINK_PHASE_2/blob/1080aea8722c4a0d8efeedb9fc90ac4e31c73f6d/heartlink/benchmark/heartlink_kaggle_bench.ipynb) (`CFG`, `S2`, `S4`, `S6`, `S7`)
 - [seed.sql](../../../heartlink/seed/seed.sql)
 - [RFC 9110 §10.2.3 (`Retry-After`)](https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3)
 
@@ -31,7 +31,7 @@
 ### 1.2 What the repository cannot prove (explicit limitations)
 
 1. **Real human per-member request rates and bursts:** Because no production telemetry or user-session logs exist, this repository cannot establish actual p50/p95/p99 per-member swipe or chat-send rates, diurnal patterns, or real-world abuse distributions.
-2. **Kaggle benchmark is NOT legitimate-user evidence:** [heartlink_kaggle_bench.ipynb](../../../heartlink/benchmark/heartlink_kaggle_bench.ipynb) (`CFG`, `SEED=42`, `N_USERS=50_000`) runs synthetic, zero-think-time load generators (`S2_swipe_uniform` at 1–64 clients, `S4` Zipf 1.2 at 32 clients, `S6_mixed_sessions` looping 1 recommendation + 5 immediate swipes, and `S7a`/`S7b` at 32 clients) colocated on one machine over loopback (`127.0.0.1`). Those numbers measure server throughput/latency under synthetic concurrency, **not** human behavior.
+2. **Kaggle benchmark is NOT legitimate-user evidence:** [heartlink_kaggle_bench.ipynb](https://github.com/cnf166/HEART_LINK_PHASE_2/blob/1080aea8722c4a0d8efeedb9fc90ac4e31c73f6d/heartlink/benchmark/heartlink_kaggle_bench.ipynb) (`CFG`, `SEED=42`, `N_USERS=50_000`) runs synthetic, zero-think-time load generators (`S2_swipe_uniform` at 1–64 clients, `S4` Zipf 1.2 at 32 clients, `S6_mixed_sessions` looping 1 recommendation + 5 immediate swipes, and `S7a`/`S7b` at 32 clients) colocated on one machine over loopback (`127.0.0.1`). Those numbers measure server throughput/latency under synthetic concurrency, **not** human behavior.
 3. **Requirements note (checked against [requirements.md](./requirements.md)):** `requirements.md` defines `BR-9`, `FR-14`, and `NFR-R1`–`NFR-R4` (there is no `NFR-R5` in `requirements.md`; also note a minor editorial lag on line 79 of `requirements.md` which says "Phase 2 only adds FR-12 and FR-13" even though line 96 adds `FR-14 *(new)*`). This document aligns with `BR-9`, `FR-14`, and `NFR-R1`–`NFR-R4` without rewriting `requirements.md`.
 
 ### 1.3 Observed evidence vs. synthetic assumptions

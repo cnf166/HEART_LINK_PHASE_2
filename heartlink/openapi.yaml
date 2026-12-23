@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: HeartLink API
   version: 1.0.0
-  description: Phase 1 API for authentication, recommendations, swipes, matches and notifications.
+  description: API for authentication, recommendations, swipes, matches, chat and notifications.
 servers:
   - url: http://localhost:8080
 security:
@@ -104,10 +104,14 @@ paths:
     get:
       tags: [Recommendations]
       summary: List profiles not swiped by the current user
+      description: Users who already liked the caller come first (oldest like first), then the rest by ID. Send next_after back as after to get the next page; start again from after=0 to see profiles that were served but not swiped.
       parameters:
         - in: query
           name: limit
           schema: { type: integer, default: 20, minimum: 1, maximum: 50 }
+        - in: query
+          name: after
+          schema: { type: integer, format: int64, default: 0 }
       responses:
         '200':
           description: Candidate profiles
@@ -115,10 +119,12 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [items, next_after]
                 properties:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/Profile' }
+                  next_after: { type: integer, format: int64 }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/v1/swipes:
@@ -156,6 +162,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
   /api/v1/matches:
     get:
       tags: [Matches]
@@ -198,7 +205,7 @@ paths:
     post:
       tags: [Chat]
       summary: Send a text message to an active match
-      description: Sender is determined by JWT. Only active match participants can send messages. Text is stored as plain text; render it as text on the client. The client generates a new random idempotency_key (UUID v4) per message and reuses it when retrying that message; for at least 24 hours a retry with the same key and content returns the original message instead of sending again.
+      description: Sender is determined by JWT. Only active match participants can send messages. Text is stored as plain text; render it as text on the client. The client generates a new random 32-bit integer idempotency_key per message and reuses it when retrying that message; for 2 minutes a retry with the same key and content returns the original message instead of sending again. Reusing a key for a different message returns 409.
       requestBody:
         required: true
         content:
@@ -208,7 +215,7 @@ paths:
               required: [content, idempotency_key]
               properties:
                 content: { type: string, minLength: 1, maxLength: 2000, example: "Chào bạn!" }
-                idempotency_key: { type: string, format: uuid, example: "3f2b8c1e-5d4a-4e9b-9c7f-1a2b3c4d5e6f" }
+                idempotency_key: { type: integer, format: int32, example: 1839204417 }
       responses:
         '201':
           description: Message persisted, or the original message replayed for a retry
@@ -220,6 +227,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
     get:
       tags: [Chat]
       summary: Read message history or forward catch-up of an active match
@@ -271,7 +279,7 @@ paths:
               schema: { type: integer, minimum: 1 }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Error' }
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/notifications:
     get:
       tags: [Notifications]
@@ -390,6 +398,14 @@ components:
           schema: { $ref: '#/components/schemas/ApiError' }
     Conflict:
       description: Request conflicts with current state
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    TooManyRequests:
+      description: Per-member rate limit exceeded (RATE_LIMIT_EXCEEDED)
+      headers:
+        Retry-After:
+          schema: { type: integer, minimum: 1 }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ApiError' }
